@@ -498,3 +498,36 @@ Implemented offline mobile project library, touch stage gestures, formation/acto
 ### Next Steps
 
 - None - task complete
+
+
+## Session 12: CosStage 1.8.0 发布
+
+**Date**: 2026-12-24
+**Task**: CosStage 1.8.0 发布
+**Branch**: `main`
+
+### Summary
+
+新增 changeset（minor）并生成 1.8.0：CHANGELOG、release-history、release-notes、package/lock 更新，npm test 全绿。推送 main 触发 Desktop Release #55（10m35s 成功），Windows 安装包与 Android 稳定 APK 已发布到 COS，指针 releases.json/latest.yml/android/latest.json 均为 1.8.0；Android 别名与版本化 APK sha256 均为 ec96eedb…（11,213,196 字节），Windows 别名安装包 SHA-512 与 latest.yml 一致（106,415,794 字节）；tag v1.8.0 与 GitHub Release 四项资产（安装包/APK 及各自 sha256）已创建。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b169449` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
