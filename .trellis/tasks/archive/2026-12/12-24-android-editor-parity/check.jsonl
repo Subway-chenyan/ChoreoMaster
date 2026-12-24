@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/mobile-editor.md", "reason": "Check mobile contracts, validation matrix, required tests and wrong/correct examples."}
+{"file": ".trellis/spec/frontend/quality.md", "reason": "Quality gates for UI verification and test evidence."}
+{"file": ".trellis/spec/frontend/transition-motion.md", "reason": "Verify transition edits, playhead capture and loop playback against shared motion rules."}
+{"file": ".trellis/spec/frontend/three-interaction.md", "reason": "Verify 3D camera fitting and touch gestures do not regress desktop behavior."}

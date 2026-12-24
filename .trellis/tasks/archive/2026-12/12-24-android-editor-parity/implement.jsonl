@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/mobile-editor.md", "reason": "Mobile editor, portable project, recovery, local model library, shared video export and touch UI contracts."}
+{"file": ".trellis/spec/frontend/three-interaction.md", "reason": "Touch Stage and 3D camera interaction constraints."}
+{"file": ".trellis/spec/frontend/transition-motion.md", "reason": "Transition timing, keyframes and paths must match desktop behavior."}
+{"file": ".trellis/spec/frontend/stage-division.md", "reason": "Stage/wing geometry for positions, bounds and layout presets."}
+{"file": ".trellis/spec/frontend/electron-browser-api-restrictions.md", "reason": "Android must use native/browser equivalents of Electron IPC and avoid Node modules in shared browser bundles."}
+{"file": ".trellis/tasks/12-24-android-editor-parity/research/inventory.md", "reason": "Inventory of Windows capabilities and reuse points."}
