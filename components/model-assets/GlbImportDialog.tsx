@@ -1,3 +1,4 @@
+import type { GlbImportCommitInput } from '../../types';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Canvas } from '@react-three/fiber';
@@ -10,10 +11,11 @@ import { generateModelAssetPreviews } from '../../utils/model-thumbnail';
 interface GlbImportDialogProps {
   session: GlbImportSession;
   onCancel: () => void;
+  saveLocal?: (input: GlbImportCommitInput) => Promise<ProjectModelAsset>;
   onSaved: (asset: ProjectModelAsset) => void;
 }
 
-const GlbImportDialog: React.FC<GlbImportDialogProps> = ({ session, onCancel, onSaved }) => {
+const GlbImportDialog: React.FC<GlbImportDialogProps> = ({ session, onCancel, onSaved, saveLocal }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [name, setName] = useState(session.fileName.replace(/\.glb$/i, ''));
   const [tags, setTags] = useState('道具');
@@ -95,7 +97,7 @@ const GlbImportDialog: React.FC<GlbImportDialogProps> = ({ session, onCancel, on
         intrinsicSize: size,
         correction,
       });
-      const saved = await window.electronAPI.modelAssets.commitGlbImport(session.sessionId, {
+      const input: GlbImportCommitInput = {
         name,
         tags: tags.split(/[、,，]/).map((tag) => tag.trim()).filter(Boolean),
         defaultUsage: usage,
@@ -110,7 +112,8 @@ const GlbImportDialog: React.FC<GlbImportDialogProps> = ({ session, onCancel, on
         correction,
         ...previewImages,
         textureMaxDimension: session.textureMaxDimension,
-      });
+      };
+      const saved = saveLocal ? await saveLocal(input) : await window.electronAPI.modelAssets.commitGlbImport(session.sessionId, input);
       onSaved(saved as ProjectModelAsset);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'GLB 保存失败');
@@ -120,7 +123,7 @@ const GlbImportDialog: React.FC<GlbImportDialogProps> = ({ session, onCancel, on
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[100000] grid place-items-center bg-black/75 p-6">
+    <div data-mobile-model={saveLocal ? "import" : undefined} className="fixed inset-0 z-[100000] grid place-items-center bg-black/75 p-6">
       <div className="flex h-[min(760px,90vh)] w-[min(1040px,94vw)] flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
         <header className="flex items-center border-b border-slate-700 px-5 py-4"><div><h2 className="text-lg font-semibold text-white">导入 GLB · {step === 1 ? '检查' : step === 2 ? '校准' : '保存'}</h2><p className="text-xs text-slate-400">{session.fileName} · {(session.sizeBytes / 1024 / 1024).toFixed(1)} MB · {session.triangleCount.toLocaleString()} 面</p></div><div className="flex-1" /><button type="button" onClick={onCancel} className="rounded px-3 py-2 text-sm text-slate-400 hover:bg-slate-800">取消</button></header>
         <div className="grid min-h-0 flex-1 grid-cols-[1fr_330px]">

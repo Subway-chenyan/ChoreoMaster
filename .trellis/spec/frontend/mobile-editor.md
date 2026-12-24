@@ -222,3 +222,56 @@ Wrong: attach a random runner debug key to `com.cosstage.mobile`, or publish bas
 - Read-only paths never expose edit handles, control guides or pointer targets. They remain aligned under actor-view rotation and viewport pan/zoom, and cannot mutate choreography data.
 - Regression checks must measure the visible performer node, not only its hit rectangle. Exercise native range drag (including touch), sub-6px rendered labels, persistence, linear/Bézier paths, exact interval boundaries, highlight toggling and unchanged IndexedDB contents.
 - Wrong: scaling performer width under `max(width, 44px)` or reducing a font before its 6px clamp. Correct: apply display scales after these baseline constraints.
+
+## Android editor parity (2026-12-24)
+
+### Scope / signatures
+
+Applies to `mobile/choreography.ts`, `mobile/clipboard.ts`, `mobile/models.ts`, `mobile/project-store.ts`, `mobile/use-project-editor.ts`, `hooks/useVideoExport.ts`, `electron/glb-inspection.ts`, the mobile panels and the modeler/GLB dialogs. MCP and desktop-only OS integration stay out of scope.
+
+```ts
+editTransition(doc, from, to, patch): ProjectDocument
+captureFormation(doc, time, id): { frame: Frame; document: ProjectDocument } | undefined
+copySelection(scope, doc, assets, frame, ids?): ClipboardPayload
+pasteSelection(scope, doc, frame, assets, clip): { document; assets; frame; selected }
+mobileModel(input, glb?, existing?): Promise<ProjectModelAsset>
+listLocalModels(): Promise<ProjectModelAsset[]>
+saveLocalModel(model, files): Promise<void>
+useVideoExport({ ...options, mobile?: boolean }): { handleExportVideo2D; handleExportVideo3D }
+Stage3DProps.fitToViewport?: boolean
+```
+
+### Contracts
+
+- Domain edits live in pure functions shared with, or parallel to, desktop rules. Mobile drawers must not fork schemas or transition math. A no-op returns the same document reference so history is not polluted.
+- `editTransition` clamps duration to the available interval; removing a motion without `controlPoints` returns the original document. Reordering or removing formations drops transitions whose endpoints no longer exist and keeps `audioMarkers` untouched. `changeFrame` on start time clamps duration so the next formation is not overlapped.
+- `captureFormation` requires at least 0.1s distance from existing formation starts. In a hold it shortens the previous formation and relinks the outbound transition to the new formation; in a gap it creates a 100ms formation and removes the skipped direct transition. It never shifts later formation starts. Playback evaluation supplies the captured positions/rotations/hidden groups.
+- Layout presets (`排布`) support mirroring, distribution and spacing checks. Mirroring retains Z, skips locked actors and hidden groups, and returns the original document when nothing can move. `spacingWarnings` reports pairs closer than the chosen threshold in meters, ignoring hidden groups.
+- Clipboard is in-memory only (`mobile/clipboard.ts`) and not persisted. Paste remaps performer, group, model-asset and asset paths; existing asset bytes at a colliding path are retained under the model's new path; music is never copied. Same-project paste nudges pasted actors so they do not sit exactly under the originals for finger selection.
+- Playback accepts `rate` and `loop: PlaybackRange`. Loop restarts audio and the monotonic clock without toggling the play state through the toggle path; seek/exit still invalidate pending play promises. Markers can be added during playback; their time uses the current playback position.
+- Recovery is additive local metadata on the project record (`recovery?: { savedAt, document }`), not part of the portable schema or list metadata. Saving a recovery point persists that document's referenced assets in the same transaction. Autosave always writes assets referenced by both the current and recovery documents plus unknown pre-existing assets; replaced files remain in memory only for undo. Restoring is an ordinary history commit. Reset creates a fresh document with the same name and leaves the recovery point untouched.
+- Local model library uses a separate IndexedDB database `cosstage-mobile-models` (stores `models`, `assets`) and is independent of projects. Browsing reads metadata only; placing loads files on demand. New, imported and edited models are saved to the local library and copied into the placing project. Built-in models receive a content hash computed in `mobile/models.ts` so the browser bundle never imports Node `crypto`; `electron/builtin-model-assets.ts` and `electron/glb-inspection.ts` must remain free of Node runtime imports because the mobile shell imports them through the Vite graph.
+- GLB validation/size limits are shared in `electron/glb-inspection.ts`, which is allowlisted in `electron-builder.config.cjs`. `ModelerWorkspace` and `GlbImportDialog` accept a `saveLocal` callback for non-Electron hosts; Electron keeps using IPC. Mobile headers replace mouse hints with touch instructions.
+- 3D mobile stage is lazy-loaded inside an error boundary, offers the same model library/timeline/layout entries in its tool rail, and exits to 2D on error. `Stage3D.fitToViewport` fits camera distance to stage width and depth and the current aspect on rotation; manual orbit/zoom is left alone between orientation changes. `MobileVideo` reuses `useVideoExport` from `App.tsx`; mobile defaults to 720p, skips the destination audio connection, and requires `AudioEncoder` for the fast path. Native share writes cache files in 3 MiB chunks instead of one base64 data URL. Choreography JSON export uses `createChoreographyDocument`, which strips asset references and matches desktop output.
+- Mobile landscape library uses a two-column layout (controls left, recent projects right); `.mobile-projects` keeps its grid row span on the right. Android theme sets window/status/navigation background to the launcher color so dark UI has readable system bars.
+
+### Validation and error matrix
+
+| Case | Required result |
+| --- | --- |
+| Insert formation closer than 100ms to a formation start | No document created; button disabled with explanation |
+| Insert in hold / gap | Hold shortened or gap keyframe created; later start times unchanged; transitions rewired |
+| Mirror with locked or hidden actors | Locked/hidden actors unchanged; no-op returns same reference |
+| Paste cross-project with colliding asset path | Target's original bytes retained; pasted model gets new path |
+| Paste/model missing in target project | Local model files loaded or error shown; no partial document |
+| Restore recovery then undo/redo and reopen offline | Original assets still present; recovery persists across reset |
+| Video export with no AudioEncoder / large file on Android | 720p slow path works; share file written in chunks; failure shown without leaving busy state |
+| 3D WebGL context loss | Boundary returns to 2D with a message |
+
+### Good / base / bad cases
+
+Good: open a desktop project, rearrange with presets, capture a formation at the playhead, save a recovery point, reset, restore offline, export 2D/3D video and JSON, re-import on desktop. Base: blank offline project with local model library use. Bad: implementing clipboard or recovery only in component state, computing model positions from a stale frame, or importing Node modules into files shared with the browser.
+
+### Tests required
+
+`tests/mobile-core.test.ts`: initial positions for large casts, layout no-ops/locks, transition clamping/reorder cleanup, recovery round-trip and asset retention, clipboard path remapping, GLB invalid rejection, formation capture hold/gap. `tests/mobile-ui/choreography.spec.ts`: modeler, local library across projects offline, marker recording, recovery + undo + offline reopen, 2D/3D video download, playhead formation insertion, guide offline. Keep existing mobile UI/desktop tests and typecheck; build artifacts or downloaded test models are not deliverables. Android emulator checks (install, cold start offline, rotation, back, share sheet, system bars) remain manual device evidence, not browser tests.

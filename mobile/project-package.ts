@@ -4,6 +4,7 @@ import { PROJECT_SCHEMA_VERSION } from '../electron/model-asset-contract';
 import type { ProjectDocument } from '../types';
 
 export interface PortableProject {
+  recovery?: import('./project-store').RecoveryPoint;
   mode?: 'rehearsal';
   document: ProjectDocument;
   assets: Record<string, Blob>;

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree } from '@react-three/fiber';
 import Scene3D from '../3d_components/Scene3D';
 import { Performer, Position, ProjectModelAsset, StageConfig } from '../types';
 import { getTotalStageWidth } from '../utils/coordinates';
@@ -12,7 +12,24 @@ const STAGE_SHORTCUT_MODES: Partial<Record<string, StageTransformMode>> = {
   r: 'scale',
 };
 
+// 只在手机舞台横竖屏切换时重新取景，保留手动拖拽、缩放和选中后的镜头。
+function FitStageCamera({ width, depth }: { width: number; depth: number }) {
+  const camera = useThree(state => state.camera);
+  const size = useThree(state => state.size);
+  const landscape = size.width > size.height * 1.5;
+  const aspect = React.useRef(1);
+  aspect.current = size.width / Math.max(size.height, 1);
+  React.useLayoutEffect(() => {
+    // 50 度垂直视场，按近端台口宽度和舞台纵深取较远的机位。
+    const distance = Math.max(7, depth * 1.2, width / Math.max(0.4, aspect.current) + depth * 0.32);
+    camera.position.set(0, distance * 0.75, distance);
+    camera.lookAt(0, 0, 0);
+  }, [camera, width, depth, landscape]);
+  return null;
+}
+
 interface Stage3DProps {
+  fitToViewport?: boolean;
   performers: Performer[];
   modelAssets?: Record<string, ProjectModelAsset>;
   positions: Record<string, Position>;
@@ -77,6 +94,7 @@ const Stage3D: React.FC<Stage3DProps> = ({
   onTransformModeChange,
   onSnapToGridChange,
   shortcutsEnabled = true,
+  fitToViewport = false,
   onDragStart,
   onDragEnd,
   onRotationStart,
@@ -149,6 +167,7 @@ const Stage3D: React.FC<Stage3DProps> = ({
         camera={{ position: [0, cameraDistance * 0.75, cameraDistance], fov: 50 }}
         gl={{ antialias: true }}
       >
+        {fitToViewport && <FitStageCamera width={totalWidth} depth={stageConfig.depth} />}
         <Scene3D
           performers={performers}
           modelAssets={modelAssets}

@@ -89,6 +89,30 @@ const electronAPI = {
             return () => electron_1.ipcRenderer.removeListener('update:stateChanged', handler);
         },
     },
+    // MCP service events
+    mcp: {
+        onProjectUpdated: (callback) => {
+            const handler = (_event, change) => callback(change);
+            electron_1.ipcRenderer.on('mcp:projectUpdated', handler);
+            return () => electron_1.ipcRenderer.removeListener('mcp:projectUpdated', handler);
+        },
+        onOpenProject: (callback) => {
+            const handler = (_event, projectId) => callback(projectId);
+            electron_1.ipcRenderer.on('mcp:openProject', handler);
+            return () => electron_1.ipcRenderer.removeListener('mcp:openProject', handler);
+        },
+        onFlushRequest: (callback) => {
+            const handler = (_event, request) => callback(request);
+            electron_1.ipcRenderer.on('mcp:flushRequest', handler);
+            return () => electron_1.ipcRenderer.removeListener('mcp:flushRequest', handler);
+        },
+        ackFlush: (requestId, ok) => electron_1.ipcRenderer.invoke('mcp:flushAck', requestId, ok),
+        getStatus: () => electron_1.ipcRenderer.invoke('mcp:getStatus'),
+        setEnabled: (enabled) => electron_1.ipcRenderer.invoke('mcp:setEnabled', enabled),
+        listChanges: (projectId) => electron_1.ipcRenderer.invoke('mcp:listChanges', projectId),
+        rollbackTo: (changeId) => electron_1.ipcRenderer.invoke('mcp:rollbackTo', changeId),
+        undoLast: (projectId) => electron_1.ipcRenderer.invoke('mcp:undoLast', projectId),
+    },
     // System information
     isElectron: true,
     platform: process.platform,

@@ -5,6 +5,15 @@ import ts from 'typescript';
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
+async function readVideoSources() {
+  const [app, mobile, exporter] = await Promise.all([
+    read('App.tsx'), read('components/mobile/MobileVideo.tsx'), read('hooks/useVideoExport.ts'),
+  ]);
+  for (const source of [app, mobile]) assert.match(source, /useVideoExport\(\{/);
+  return app + '\n' + exporter;
+}
+
+
 test('pausing playback selects the formation that owns the current timeline position', async () => {
   const app = await read('App.tsx');
 
@@ -173,7 +182,7 @@ test('3D labels stay below application overlays', async () => {
 
 test('desktop export streams encoded chunks to disk and bounds recording waits', async () => {
   const [app, preload, ipc, offline, desktopStream] = await Promise.all([
-    read('App.tsx'),
+    readVideoSources(),
     read('electron/preload.cts'),
     read('electron/ipc-handlers.ts'),
     read('utils/OfflineRenderer3D.ts'),
@@ -203,7 +212,7 @@ test('desktop export streams encoded chunks to disk and bounds recording waits',
 });
 
 test('video export probes mobile-safe codecs and stops feeding a closed encoder', async () => {
-  const app = await read('App.tsx');
+  const app = await readVideoSources();
 
   assert.match(app, /codec: `avc1\.4200\$\{level\}`/);
   assert.match(app, /VideoEncoder\.isConfigSupported\(config\)/);
@@ -264,7 +273,7 @@ test('packaged Electron uses the branded application icons', async () => {
 
 test('stage grid uses meter spacing, centered ruler marks, and third divisions', async () => {
   const [app, stage, stageFloor, offline, grid] = await Promise.all([
-    read('App.tsx'),
+    readVideoSources(),
     read('components/Stage.tsx'),
     read('3d_components/StageFloor.tsx'),
     read('utils/OfflineRenderer3D.ts'),
@@ -376,7 +385,7 @@ test('2D stage renders background, LED marker, arrows, and actor rotation contro
 
 test('2D stage and export render model assets from their real top view', async () => {
   const [app, stage, thumbnail] = await Promise.all([
-    read('App.tsx'),
+    readVideoSources(),
     read('components/Stage.tsx'),
     read('utils/model-thumbnail.ts'),
   ]);
@@ -467,7 +476,7 @@ test('prop management reuses grouped lists and moves detailed editing into dialo
 });
 
 test('2D export direction arrows default toward the stage front', async () => {
-  const app = await read('App.tsx');
+  const app = await readVideoSources();
 
   assert.match(app, /const arrowSize = size \* 1\.35/);
   assert.match(app, /ctx\.lineWidth = Math\.max\(4, 3 \* scale\)/);
@@ -480,7 +489,7 @@ test('2D export direction arrows default toward the stage front', async () => {
 });
 
 test('export modal offers rehearsal-oriented 2D output rotated into the performer viewpoint', async () => {
-  const app = await read('App.tsx');
+  const app = await readVideoSources();
 
   assert.match(app, /type Export2DView = 'audience' \| 'rehearsal'/);
   assert.match(app, /const \[export2DView, setExport2DView\] = useState<Export2DView>\('audience'\)/);
@@ -809,7 +818,7 @@ test('offline 3D renderer includes stage background, LED depth, and arrows', asy
 
 test('3D export includes rear elevated camera angle', async () => {
   const [app, offline] = await Promise.all([
-    read('App.tsx'),
+    readVideoSources(),
     read('utils/OfflineRenderer3D.ts'),
   ]);
 

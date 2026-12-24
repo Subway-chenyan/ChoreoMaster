@@ -1,7 +1,8 @@
+import { inspectGlb, ModelAssetError, type GlbJson } from './glb-inspection.js';
 import { createHash, randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { getBuiltinModelAssets } from './builtin-model-assets.js';
+import { getBuiltinModelAssets as builtinRecipes } from './builtin-model-assets.js';
 import {
   GLB_TRIANGLE_WARNING_THRESHOLD,
   MAX_GLB_FILE_BYTES,
@@ -16,7 +17,6 @@ import {
 import type {
   GlbImportCommitInput,
   GlbImportSession,
-  ModelAssetErrorCode,
   ModelAssetFile,
   ModelAssetManifest,
   ModelAssetMetadataUpdateInput,
@@ -45,14 +45,18 @@ type ImportSessionState = {
   textureMaxDimension: number;
 };
 
+function getBuiltinModelAssets() {
+  return builtinRecipes().map(asset => {
+    const { id, intrinsicSize: size, payload } = asset;
+    const modelRecipe = payload.kind === 'parametric' ? payload.recipe : undefined;
+    const contentHash = createHash('sha256').update(JSON.stringify({ id, size, modelRecipe })).digest('hex');
+    return { ...asset, contentHash };
+  });
+}
+
 const importSessions = new Map<string, ImportSessionState>();
 
-export class ModelAssetError extends Error {
-  constructor(public readonly code: ModelAssetErrorCode, message: string) {
-    super(message);
-    this.name = 'ModelAssetError';
-  }
-}
+export { ModelAssetError };
 
 function normalizeAssetId(value: string): string {
   if (!ASSET_ID_PATTERN.test(value)) throw new ModelAssetError('INVALID_INPUT', '3D 资产 ID 无效');
@@ -397,17 +401,6 @@ export async function updateModelAssetThumbnail(
   return hydrateAsset(candidate);
 }
 
-type GlbJson = {
-  accessors?: { count?: number }[];
-  buffers?: { uri?: string }[];
-  bufferViews?: { buffer?: number; byteOffset?: number; byteLength?: number }[];
-  images?: { uri?: string; bufferView?: number; mimeType?: string }[];
-  meshes?: { primitives?: { indices?: number; attributes?: { POSITION?: number }; mode?: number }[] }[];
-  nodes?: { mesh?: number; children?: number[] }[];
-  scenes?: { nodes?: number[] }[];
-  scene?: number;
-};
-
 function jpegDimensions(buffer: Buffer): { width: number; height: number } | null {
   let offset = 2;
   while (offset + 9 < buffer.length) {
@@ -484,41 +477,6 @@ function parseGlbJson(buffer: Buffer): GlbJson {
   } catch {
     throw new ModelAssetError('GLB_INVALID', 'GLB JSON 数据无法解析');
   }
-}
-
-function countPrimitiveTriangles(json: GlbJson, meshIndex: number): number {
-  const mesh = json.meshes?.[meshIndex];
-  if (!mesh?.primitives) return 0;
-  return mesh.primitives.reduce((sum, primitive) => {
-    const accessorIndex = primitive.indices ?? primitive.attributes?.POSITION;
-    const count = accessorIndex === undefined ? 0 : json.accessors?.[accessorIndex]?.count ?? 0;
-    const mode = primitive.mode ?? 4;
-    if (mode === 4) return sum + Math.floor(count / 3);
-    if (mode === 5 || mode === 6) return sum + Math.max(0, count - 2);
-    return sum;
-  }, 0);
-}
-
-function inspectGlb(json: GlbJson): number {
-  const externalUri = [...(json.buffers ?? []), ...(json.images ?? [])]
-    .map((entry) => entry.uri)
-    .find((uri) => typeof uri === 'string' && !uri.startsWith('data:'));
-  if (externalUri) throw new ModelAssetError('GLB_EXTERNAL_RESOURCE', 'GLB 引用了外部文件，请导出为自包含 GLB');
-  if (!json.meshes || json.meshes.length === 0) throw new ModelAssetError('GLB_INVALID', 'GLB 中没有可用网格');
-  const scene = json.scenes?.[json.scene ?? 0];
-  const roots = scene?.nodes ?? json.nodes?.map((_node, index) => index) ?? [];
-  let triangles = 0;
-  const visit = (nodeIndex: number, ancestors: Set<number>): void => {
-    if (ancestors.has(nodeIndex)) throw new ModelAssetError('GLB_INVALID', 'GLB 节点层级存在循环');
-    const node = json.nodes?.[nodeIndex];
-    if (!node) return;
-    if (node.mesh !== undefined) triangles += countPrimitiveTriangles(json, node.mesh);
-    const nextAncestors = new Set(ancestors);
-    nextAncestors.add(nodeIndex);
-    node.children?.forEach((child) => visit(child, nextAncestors));
-  };
-  roots.forEach((root) => visit(root, new Set()));
-  return triangles || json.meshes.reduce((sum, _mesh, index) => sum + countPrimitiveTriangles(json, index), 0);
 }
 
 export async function beginGlbModelImport(storagePath: string, sourcePath: string): Promise<GlbImportSession> {

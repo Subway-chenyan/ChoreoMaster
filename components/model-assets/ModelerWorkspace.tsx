@@ -1,3 +1,4 @@
+import type { ParametricAssetSaveInput } from '../../types';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Grid, OrbitControls, TransformControls } from '@react-three/drei';
@@ -18,6 +19,7 @@ import TransformModeToolbar, { type ObjectTransformMode } from '../three/Transfo
 interface ModelerWorkspaceProps {
   asset?: ProjectModelAsset | null;
   onClose: () => void;
+  saveLocal?: (input: ParametricAssetSaveInput) => Promise<ProjectModelAsset>;
   onSaved: (asset: ProjectModelAsset) => void;
 }
 
@@ -167,7 +169,7 @@ const ModelPreview: React.FC<{
   );
 };
 
-const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onSaved }) => {
+const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onSaved, saveLocal }) => {
   const initialRecipeRef = useRef(createInitialRecipe(asset));
   const [recipe, setRecipe] = useState<ParametricModelRecipe>(initialRecipeRef.current);
   const [name, setName] = useState(asset?.name ?? '新建模型');
@@ -255,7 +257,7 @@ const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onS
   }, []);
 
   const save = async () => {
-    if (!window.electronAPI?.isElectron) {
+    if (!saveLocal && !window.electronAPI?.isElectron) {
       setError('本地 3D 资产库仅桌面端可用');
       return;
     }
@@ -281,7 +283,7 @@ const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onS
       } finally {
         disposeModelObject(thumbnailModel);
       }
-      const saved = await window.electronAPI.modelAssets.saveParametric({
+      const input: ParametricAssetSaveInput = {
         assetId: asset?.origin === 'user' ? asset.id : undefined,
         expectedRevision: asset?.origin === 'user' ? asset.revision : undefined,
         name,
@@ -293,7 +295,8 @@ const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onS
         pivot: recipe.origin,
         footprints: metadata.footprints,
         ...previewImages,
-      });
+      };
+      const saved = saveLocal ? await saveLocal(input) : await window.electronAPI.modelAssets.saveParametric(input);
       setDirty(false);
       onSaved(saved as ProjectModelAsset);
     } catch (reason) {
@@ -329,10 +332,10 @@ const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onS
   const requestClose = () => dirty ? setShowLeaveGuard(true) : onClose();
 
   return (
-    <div className="fixed inset-0 z-[120] flex flex-col bg-slate-950 text-slate-100">
+    <div data-mobile-model={saveLocal ? "editor" : undefined} className="fixed inset-0 z-[120] flex flex-col bg-slate-950 text-slate-100">
       <header className="flex h-14 items-center gap-3 border-b border-slate-700 bg-slate-900 px-4">
         <button type="button" onClick={requestClose} className="rounded p-2 hover:bg-slate-800" aria-label="关闭建模器"><X size={18} /></button>
-        <input value={name} onChange={(event) => { setName(event.target.value); setDirty(true); }} className="w-56 rounded border border-slate-600 bg-slate-800 px-3 py-1.5 font-semibold" />
+        <input aria-label="模型名称" value={name} onChange={(event) => { setName(event.target.value); setDirty(true); }} className="w-56 rounded border border-slate-600 bg-slate-800 px-3 py-1.5 font-semibold" />
         <div className="h-6 w-px bg-slate-700" />
         <TransformModeToolbar
           mode={mode}
@@ -404,7 +407,7 @@ const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onS
             </p>
           </div>
           <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-slate-700/80 bg-slate-900/85 px-4 py-2 text-[11px] text-slate-300 shadow-lg backdrop-blur">
-            左键选择 · 拖动彩色控制轴 · 右键旋转视角 · 滚轮缩放视图
+            {saveLocal ? '点选部件 · 拖动彩色轴 · 双指缩放' : '左键选择 · 拖动彩色控制轴 · 右键旋转视角 · 滚轮缩放视图'}
           </div>
         </main>
 
@@ -435,7 +438,7 @@ const ModelerWorkspace: React.FC<ModelerWorkspaceProps> = ({ asset, onClose, onS
         </aside>
       </div>
 
-      {showLeaveGuard && <div className="fixed inset-0 z-[140] grid place-items-center bg-black/70"><div className="w-[380px] rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"><h3 className="text-lg font-semibold">放弃未保存修改？</h3><p className="mt-2 text-sm text-slate-400">当前模型的修改尚未保存到资产库。</p><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setShowLeaveGuard(false)} className="rounded bg-slate-700 px-4 py-2">继续编辑</button><button type="button" onClick={onClose} className="rounded bg-red-700 px-4 py-2">放弃修改</button></div></div></div>}
+      {showLeaveGuard && <div data-mobile-model={saveLocal ? "editor" : undefined} className="fixed inset-0 z-[140] grid place-items-center bg-black/70"><div className="w-[380px] rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"><h3 className="text-lg font-semibold">放弃未保存修改？</h3><p className="mt-2 text-sm text-slate-400">当前模型的修改尚未保存到资产库。</p><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setShowLeaveGuard(false)} className="rounded bg-slate-700 px-4 py-2">继续编辑</button><button type="button" onClick={onClose} className="rounded bg-red-700 px-4 py-2">放弃修改</button></div></div></div>}
     </div>
   );
 };

@@ -7,6 +7,8 @@ import {
 } from './model-asset-contract.js';
 import type {
   AudioMarker,
+  ChoreographyDocument,
+  Performer,
   PerformerNote,
   ProjectDocument,
   StageBackground,
@@ -182,5 +184,47 @@ export function parseProjectDocument(value: unknown, fallbackName: string): Proj
     audioMarkers: parseAudioMarkers(value.audioMarkers),
     stageConfig,
     performerNotes: parsePerformerNotes(value.performerNotes),
+  };
+}
+
+function stripPerformerAssets(performer: Performer): Performer {
+  const {
+    modelAssetId: _modelAssetId,
+    modelAspectLocked: _modelAspectLocked,
+    ...portable
+  } = performer;
+  return portable;
+}
+
+function stripStageAssets(stageConfig: StageConfig): StageConfig {
+  return {
+    width: stageConfig.width,
+    depth: stageConfig.depth,
+    wingWidth: stageConfig.wingWidth,
+    ledWidth: stageConfig.ledWidth,
+    ledHeight: stageConfig.ledHeight,
+    ledBottomHeight: stageConfig.ledBottomHeight,
+    ledContent: stageConfig.ledContent?.type === 'color'
+      ? stageConfig.ledContent
+      : { type: 'none' },
+    showStageLines: stageConfig.showStageLines,
+    ledDistanceFromBack: stageConfig.ledDistanceFromBack,
+    performerLabelFontSize: stageConfig.performerLabelFontSize,
+    propLabelFontSize: stageConfig.propLabelFontSize,
+  };
+}
+
+export function createChoreographyDocument(document: ProjectDocument): ChoreographyDocument {
+  return {
+    format: 'cosstage-choreography',
+    schemaVersion: 1,
+    name: document.name,
+    performers: document.performers.map(stripPerformerAssets),
+    performerGroups: document.performerGroups,
+    frames: document.frames,
+    transitions: document.transitions ?? [],
+    audioMarkers: document.audioMarkers ?? [],
+    stageConfig: stripStageAssets(document.stageConfig),
+    performerNotes: document.performerNotes ?? [],
   };
 }

@@ -35,10 +35,18 @@ async function loadSettings() {
 export async function getProjectStoragePath() {
     return (await loadSettings()).storagePath;
 }
+// 供 MCP 服务读取 settings.json（含可选 mcp 配置）
+export async function getAppSettings() {
+    return loadSettings();
+}
 async function saveSettings(settings) {
     await ensureStorageDir(DEFAULT_STORAGE_PATH);
     const settingsPath = getSettingsPath();
     await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2), 'utf-8');
+}
+// 供 MCP 服务写回 settings.json（开关状态等）
+export async function updateAppSettings(settings) {
+    await saveSettings(settings);
 }
 function requireIdentifier(value, label) {
     if (typeof value !== 'string'
@@ -69,7 +77,7 @@ function registerModelAssetHandler(channel, handler) {
         }
     });
 }
-export function registerIpcHandlers(mainWindow) {
+export function registerIpcHandlers(mainWindow, mcpContext) {
     const binaryExportSessions = new Map();
     const getBinaryExportSession = (sessionId) => {
         const session = binaryExportSessions.get(sessionId);
@@ -228,6 +236,8 @@ export function registerIpcHandlers(mainWindow) {
         const settings = await loadSettings();
         await ensureStorageDir(settings.storagePath);
         const created = await createManagedProject(settings.storagePath, name);
+        // MCP 活动项目跟踪：新建项目后即为活动项目（渲染端随后会加载它）
+        mcpContext?.setActiveProjectId(created.id);
         // Update recent projects
         settings.recentProjects = [created.id, ...settings.recentProjects.filter(p => p !== created.id)]
             .slice(0, settings.maxRecentProjects);
@@ -238,6 +248,8 @@ export function registerIpcHandlers(mainWindow) {
     ipcMain.handle('project:load', async (_, projectId) => {
         const settings = await loadSettings();
         const result = await loadManagedProject(settings.storagePath, projectId);
+        // MCP 活动项目跟踪：渲染端打开项目后即为活动项目
+        mcpContext?.setActiveProjectId(projectId);
         // Update recent projects
         settings.recentProjects = [projectId, ...settings.recentProjects.filter(p => p !== projectId)].slice(0, settings.maxRecentProjects);
         await saveSettings(settings);
@@ -285,6 +297,7 @@ export function registerIpcHandlers(mainWindow) {
             return null;
         const settings = await loadSettings();
         const result = await importProjectPackage(settings.storagePath, filePaths[0]);
+        mcpContext?.setActiveProjectId(result.projectId);
         settings.recentProjects = [result.projectId, ...settings.recentProjects.filter(p => p !== result.projectId)]
             .slice(0, settings.maxRecentProjects);
         await saveSettings(settings);
@@ -316,6 +329,7 @@ export function registerIpcHandlers(mainWindow) {
             return null;
         const settings = await loadSettings();
         const result = await importChoreographyDocument(settings.storagePath, filePaths[0]);
+        mcpContext?.setActiveProjectId(result.projectId);
         settings.recentProjects = [result.projectId, ...settings.recentProjects.filter((id) => id !== result.projectId)]
             .slice(0, settings.maxRecentProjects);
         await saveSettings(settings);
@@ -331,6 +345,7 @@ export function registerIpcHandlers(mainWindow) {
         settings.recentProjects = [result.projectId, ...settings.recentProjects.filter((id) => id !== result.projectId)]
             .slice(0, settings.maxRecentProjects);
         await saveSettings(settings);
+        mcpContext?.setActiveProjectId(result.projectId);
         return result;
     });
     ipcMain.handle('project:listRecoverySnapshots', async (_, projectId) => {
@@ -343,12 +358,14 @@ export function registerIpcHandlers(mainWindow) {
         settings.recentProjects = [result.projectId, ...settings.recentProjects.filter((id) => id !== result.projectId)]
             .slice(0, settings.maxRecentProjects);
         await saveSettings(settings);
+        mcpContext?.setActiveProjectId(result.projectId);
         return result;
     });
     // Delete a project
     ipcMain.handle('project:delete', async (_, projectId) => {
         const settings = await loadSettings();
         await deleteManagedProject(settings.storagePath, projectId);
+        mcpContext?.clearActiveProjectId(projectId);
         // Update recent projects
         settings.recentProjects = settings.recentProjects.filter(p => p !== projectId);
         await saveSettings(settings);

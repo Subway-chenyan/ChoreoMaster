@@ -3,13 +3,15 @@ import {
   ArrowDownToLine,
   ArrowUpRight,
   Check,
+  Copy,
   ChevronRight,
   FolderOpen,
+  CircleHelp,
   Plus,
   Smartphone,
   Trash2,
 } from 'lucide-react';
-import { createMobileDocument, addActor } from '../../mobile/editor-model';
+import { createMobileDocument, initialPositions } from '../../mobile/editor-model';
 import {
   deleteMobileProject,
   listMobileProjects,
@@ -29,9 +31,12 @@ import {
 } from '../../mobile/project-package';
 import { onAndroidBack, minimizeAndroidApp } from '../../mobile/native';
 import { MobileSheet } from './MobileSheet';
+import { APP_VERSION } from '../AppVersionBadge';
+import { AndroidDownload } from '../AndroidDownload';
+import { bundledProductReleaseHistory } from '../../utils/release-history';
 import './mobile.css';
 const MobileRehearsal = lazy(() => import('./MobileRehearsal'));
-const MobileEditor = lazy(() => import('./MobileEditor'));
+import MobileEditor from './MobileEditor';
 export const ACTOR_COLORS = ['#38bdf8', '#f472b6', '#a78bfa', '#34d399', '#fbbf24', '#fb923c'];
 
 export default function MobileApp() {
@@ -39,8 +44,12 @@ export default function MobileApp() {
   const [active, setActive] = useState<{ id: string; project: PortableProject } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [help, setHelp] = useState(false);
+  const [checkVersion, setCheckVersion] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [template, setTemplate] = useState(false);
   const [name, setName] = useState('新的编排');
   const [actorCount, setActorCount] = useState(8);
   const rehearsalInput = useRef<HTMLInputElement>(null);
@@ -61,7 +70,9 @@ export default function MobileApp() {
     let remove: (() => void) | undefined;
     void onAndroidBack(() => {
       if (busy) return;
-      if (createOpen || deleteId) {
+      if (createOpen || deleteId || help) {
+        setHelp(false);
+        setCheckVersion(false);
         setCreateOpen(false);
         setDeleteId(null);
       } else void minimizeAndroidApp();
@@ -73,7 +84,7 @@ export default function MobileApp() {
       disposed = true;
       remove?.();
     };
-  }, [active, busy, createOpen, deleteId]);
+  }, [active, busy, createOpen, deleteId, help]);
   const run = async (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -86,22 +97,32 @@ export default function MobileApp() {
       setBusy(false);
     }
   };
+  const saveCopy = async (source: PortableProject, name: string) => {
+    const id = newId();
+    const project = { ...source, document: { ...source.document, name } };
+    await saveMobileProject(id, project.document, project.assets, project.mode, project.recovery);
+    setCreateOpen(false);
+    setQuery('');
+    setActive({ id, project });
+  };
   const create = () =>
     run(async () => {
-      let document = createMobileDocument(name, newId);
-      for (let i = 0; i < actorCount; i++)
-        document = addActor(document, {
-          id: newId(),
-          name: `演员 ${i + 1}`,
-          label: `${i + 1}`,
-          shape: 'circle',
-          color: ACTOR_COLORS[Math.floor(i / 4) % ACTOR_COLORS.length],
-          type: 'performer',
-        });
-      const id = newId();
-      await saveMobileProject(id, document, {});
-      setCreateOpen(false);
-      setActive({ id, project: { document, assets: {}, warnings: [] } });
+      if (template) {
+        const response = await fetch('./templates/chinajoy-v1.zip');
+        if (!response.ok) throw new Error('模板暂时无法读取');
+        return saveCopy(await readProjectPackage(await response.blob(), 'ChinaJoy'), name.trim());
+      }
+      const document = createMobileDocument(name, newId);
+      document.performers = Array.from({ length: actorCount }, (_, i) => ({
+        id: newId(),
+        name: `演员 ${i + 1}`,
+        label: `${i + 1}`,
+        shape: 'circle',
+        color: ACTOR_COLORS[Math.floor(i / 4) % ACTOR_COLORS.length],
+        type: 'performer',
+      }));
+      document.frames[0].positions = initialPositions(document.performers);
+      await saveCopy({ document, assets: {}, warnings: [] }, document.name);
       void navigator.storage?.persist?.().catch(() => undefined);
     });
   const importFile = (file?: File, rehearsal = false) =>
@@ -129,9 +150,12 @@ export default function MobileApp() {
         project.warnings = rehearsalWarnings(project.document, project.assets);
       }
       const id = newId();
-      await saveMobileProject(id, project.document, project.assets, project.mode);
+      await saveMobileProject(id, project.document, project.assets, project.mode, project.recovery);
       setActive({ id, project });
     });
+  const filtered = projects.filter((project) =>
+    project.name.toLowerCase().includes(query.trim().toLowerCase())
+  );
   if (active)
     return (
       <Suspense fallback={<div className="mobile-loading">正在打开舞台…</div>}>
@@ -168,6 +192,9 @@ export default function MobileApp() {
         <span className="mobile-local">
           <Check size={13} /> 本机项目
         </span>
+        <button className="mobile-icon" aria-label="使用指南与版本" onClick={() => setHelp(true)}>
+          <CircleHelp size={20} />
+        </button>
       </header>
       <section className="mobile-library__intro">
         <p className="mobile-eyebrow">从灵感，到每一个站位</p>
@@ -218,7 +245,7 @@ export default function MobileApp() {
           event.target.value = '';
         }}
       />
-      {error && (
+      {error && !createOpen && (
         <div className="mobile-error" role="alert">
           {error}
           <button onClick={() => setError('')}>关闭</button>
@@ -229,74 +256,97 @@ export default function MobileApp() {
           正在读取项目，请稍候…
         </p>
       )}
-      <div className="mobile-section-heading">
-        <h2>最近编辑</h2>
-        <span>{projects.length} 个项目</span>
-      </div>
-      <section className="mobile-project-list" aria-label="本机项目列表">
-        {projects.map((project, index) => (
-          <article className="mobile-project-card" key={project.id}>
-            <button
-              className="mobile-project-card__open"
-              disabled={busy}
-              onClick={() =>
-                void run(async () =>
-                  setActive({ id: project.id, project: await loadMobileProject(project.id) })
-                )
-              }
-            >
-              <span
-                className="mobile-project-art"
-                style={
-                  { '--project-color': ACTOR_COLORS[index % ACTOR_COLORS.length] } as React.CSSProperties
+      <div className="mobile-projects">
+        <div className="mobile-section-heading">
+          <h2>最近编辑</h2>
+          <span>{projects.length} 个项目</span>
+        </div>
+        {projects.length > 0 && (
+          <input
+            className="mobile-search"
+            aria-label="搜索项目"
+            type="search"
+            placeholder="按编排名搜索"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+        {projects.length > 0 && !filtered.length && <p className="mobile-muted">没有匹配的编排。</p>}
+        <section className="mobile-project-list" aria-label="本机项目列表">
+          {filtered.map((project, index) => (
+            <article className="mobile-project-card" key={project.id}>
+              <button
+                className="mobile-project-card__open"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () =>
+                    setActive({ id: project.id, project: await loadMobileProject(project.id) })
+                  )
                 }
               >
-                <i />
-                <i />
-                <i />
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className="mobile-project-card__info">
-                <strong>{project.name}</strong>
-                <span>
-                  {project.mode === 'rehearsal' ? '只读排练 · ' : ''}
-                  {project.actors} 位演员 · {project.formations} 个队形
+                <span
+                  className="mobile-project-art"
+                  style={
+                    { '--project-color': ACTOR_COLORS[index % ACTOR_COLORS.length] } as React.CSSProperties
+                  }
+                >
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                  <i />
                 </span>
-                <small>
-                  {new Date(project.updatedAt).toLocaleString('zh-CN', {
-                    month: 'numeric',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </small>
-              </span>
-              <ChevronRight size={18} />
-            </button>
-            <button
-              className="mobile-project-card__delete mobile-icon"
-              aria-label={`删除项目 ${project.name}`}
-              disabled={busy}
-              onClick={() => setDeleteId(project.id)}
-            >
-              <Trash2 size={17} />
-            </button>
-          </article>
-        ))}
-        {projects.length === 0 && (
-          <div className="mobile-empty">
-            <FolderOpen size={36} />
-            <h3>第一场演出，从这里开始</h3>
-            <p>
-              新建编排，或从电脑导入完整项目包。
-              <br />
-              编辑内容会自动保存在本机。
-            </p>
-          </div>
-        )}
-      </section>
+                <span className="mobile-project-card__info">
+                  <strong>{project.name}</strong>
+                  <span>
+                    {project.mode === 'rehearsal' ? '只读排练 · ' : ''}
+                    {project.actors} 位演员 · {project.formations} 个队形
+                  </span>
+                  <small>
+                    {new Date(project.updatedAt).toLocaleString('zh-CN', {
+                      month: 'numeric',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </small>
+                </span>
+                <ChevronRight size={18} />
+              </button>
+              <button
+                className="mobile-icon"
+                aria-label={'复制项目 ' + project.name}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => saveCopy(await loadMobileProject(project.id), project.name + ' 副本'))
+                }
+              >
+                <Copy size={17} />
+              </button>
+              <button
+                className="mobile-project-card__delete mobile-icon"
+                aria-label={`删除项目 ${project.name}`}
+                disabled={busy}
+                onClick={() => setDeleteId(project.id)}
+              >
+                <Trash2 size={17} />
+              </button>
+            </article>
+          ))}
+          {projects.length === 0 && (
+            <div className="mobile-empty">
+              <FolderOpen size={36} />
+              <h3>第一场演出，从这里开始</h3>
+              <p>
+                新建编排，或从电脑导入完整项目包。
+                <br />
+                编辑内容会自动保存在本机。
+              </p>
+            </div>
+          )}
+        </section>
+      </div>
       <aside className="mobile-transfer-note">
         <ArrowUpRight size={22} />
         <div>
@@ -305,6 +355,57 @@ export default function MobileApp() {
           <small>离线可用 · 导入上限 64 MB · 卸载前请导出备份</small>
         </div>
       </aside>
+      {help && (
+        <MobileSheet
+          title="使用指南与版本"
+          onClose={() => {
+            setHelp(false);
+            setCheckVersion(false);
+          }}
+        >
+          <div className="mobile-form">
+            <strong>排好第一段走位</strong>
+            <p className="mobile-muted">
+              先在「舞台」设置实际宽度、纵深和侧台。点「排布」快速成阵，点「间距」检查站得过近的演员。
+            </p>
+            <p className="mobile-muted">
+              双指缩放舞台，长按演员编辑。点「多选」选中一组，切回「移动」拖动整组。选中后可用方向键微调。
+            </p>
+            <strong>跟音乐排练</strong>
+            <p className="mobile-muted">
+              点音符导入音乐。播放时点旗标记拍，点时间读数打开时间轴，将队形对齐到标记，也能慢放和区间循环。
+            </p>
+            <p className="mobile-muted">
+              两段队形间留出时间，再点「转场」调整路线。时间轴可把播放头处的站位插成新队形。
+            </p>
+            <strong>交给团员和电脑</strong>
+            <p className="mobile-muted">
+              点顶部项目名可保存恢复点、分享完整项目包或导出视频。团员在首页选择只读排练。仅导出 JSON
+              会省略素材。
+            </p>
+            <strong>CosStage · v{APP_VERSION}</strong>
+            {checkVersion ? (
+              <AndroidDownload />
+            ) : (
+              <button className="mobile-secondary" onClick={() => setCheckVersion(true)}>
+                联网检查安卓版
+              </button>
+            )}
+            <details>
+              <summary>查看版本记录</summary>
+              {bundledProductReleaseHistory(APP_VERSION).history.releases.map((item) => (
+                <p className="mobile-muted" key={item.version}>
+                  <b>
+                    v{item.version} · {item.title}
+                  </b>
+                  <br />
+                  {item.summary}
+                </p>
+              ))}
+            </details>
+          </div>
+        </MobileSheet>
+      )}
       {createOpen && (
         <MobileSheet
           title="新建编排"
@@ -324,16 +425,31 @@ export default function MobileApp() {
               <input value={name} maxLength={80} required onChange={(e) => setName(e.target.value)} />
             </label>
             <label>
-              初始演员人数
-              <input
-                type="number"
-                min={0}
-                max={80}
-                value={actorCount}
-                onChange={(e) => setActorCount(Math.max(0, Math.min(80, Number(e.target.value) || 0)))}
-              />
+              起始模板
+              <select
+                value={template ? 'chinajoy' : 'blank'}
+                onChange={(e) => setTemplate(e.target.value === 'chinajoy')}
+              >
+                <option value="blank">空白舞台</option>
+                <option value="chinajoy">ChinaJoy · 舞台、LED 与道具</option>
+              </select>
             </label>
-            <p className="mobile-muted">默认舞台 14 × 8 米，可在舞台设置中修改。</p>
+            {!template && (
+              <>
+                <label>
+                  初始演员人数
+                  <input
+                    type="number"
+                    min={0}
+                    max={80}
+                    value={actorCount}
+                    onChange={(e) => setActorCount(Math.max(0, Math.min(80, Number(e.target.value) || 0)))}
+                  />
+                </label>
+                <p className="mobile-muted">默认舞台 14 × 8 米，可在舞台设置中修改。</p>
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
             <button disabled={busy || !name.trim()} className="mobile-primary">
               {busy ? '正在创建…' : '进入舞台'}
             </button>

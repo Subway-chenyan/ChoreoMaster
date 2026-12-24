@@ -1,33 +1,41 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Check,
+  Box,
   Magnet,
   Maximize,
   MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   Music2,
-  Plus,
+  ClipboardPaste,
   Redo2,
-  RotateCcw,
+  Film,
   Save,
   Share2,
-  Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { Stage } from '../Stage';
 import { MobileSheet } from './MobileSheet';
-import { MobileNumberInput } from './MobileNumberInput';
+import { MobileActors } from './MobileActors';
+import { MobileTimeline } from './MobileTimeline';
+import { MobileFormation } from './MobileFormation';
+import { MobileStageSettings, defaultView } from './MobileStageSettings';
+import { MobileRenderBoundary } from './MobileRenderBoundary';
+import { useRehearsalPlayback, type PlaybackRange } from '../../mobile/use-rehearsal-playback';
+import { rehearsalTransitionPaths } from '../../mobile/rehearsal-display';
+import { copySelection, currentClipboard, pasteSelection } from '../../mobile/clipboard';
+import { onStage } from '../../mobile/choreography';
+import { createChoreographyDocument } from '../../electron/project-document';
 import { MobileSequence } from './MobileSequence';
 import { MobileTools } from './MobileTools';
 import { MobileSelectionBar } from './MobileSelectionBar';
 import { useProjectEditor } from '../../mobile/use-project-editor';
 import {
-  addActor,
-  changeFormationDuration,
+  createMobileDocument,
   duplicateFormation,
+  initialPositions,
   moveActors,
   nudgeActors,
   removeActors,
@@ -36,12 +44,28 @@ import {
 import { newId } from '../../mobile/project-store';
 import { onAndroidBack, shareProjectFile } from '../../mobile/native';
 import { writeProjectPackage, type PortableProject } from '../../mobile/project-package';
-import { evaluateSceneStateAtTime, getSortedFrames } from '../../utils/transitions';
+import { evaluateSceneStateAtTime, findEditableFrameAtTime, getSortedFrames } from '../../utils/transitions';
 import { getEffectivelyLockedPerformerIds } from '../../utils/performer-locking';
-import type { Frame, Performer, Position, ProjectDocument } from '../../types';
+import type { Frame, Position, ProjectDocument } from '../../types';
 
-const COLORS = ['#38bdf8', '#f472b6', '#a78bfa', '#34d399', '#fbbf24', '#fb923c'];
-type Sheet = 'actors' | 'formation' | 'stage' | 'project' | 'delete-actors' | 'delete-frame' | null;
+const MobileStage3D = lazy(() => import('./MobileStage3D'));
+const MobileModels = lazy(() => import('./MobileModels'));
+const MobileVideo = lazy(() => import('./MobileVideo'));
+type Sheet =
+  | 'actors'
+  | 'formation'
+  | 'stage'
+  | 'project'
+  | 'delete-actors'
+  | 'delete-frame'
+  | 'timeline'
+  | 'layout'
+  | 'transition'
+  | 'models'
+  | 'video'
+  | 'reset'
+  | null;
+
 export default function MobileEditor({
   id,
   initial,
@@ -59,21 +83,39 @@ export default function MobileEditor({
   const [mode, setMode] = useState<'select' | 'multi' | 'pan'>('select');
   const [sequenceCollapsed, setSequenceCollapsed] = useState(false);
   const [nudgeStep, setNudgeStep] = useState(0.1);
-  const [snap, setSnap] = useState(true);
-  const [labels, setLabels] = useState(true);
+  const [view, setView] = useState(defaultView);
+  const { snap, labels, arrows, grid } = view;
+  const [three, setThree] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [range, setRange] = useState<PlaybackRange>();
+  const [looping, setLooping] = useState(false);
   const [resetView, setResetView] = useState(0);
   const [preview, setPreview] = useState<Record<string, Position> | null>(null);
-  const [time, setTime] = useState(doc.frames[0]?.startTime ?? 0);
-  const [playing, setPlaying] = useState(false);
   const [message, setMessage] = useState(initial.warnings.join('\n'));
   const [busy, setBusy] = useState(false);
-  const [newActorName, setNewActorName] = useState('');
-  const [audioDuration, setAudioDuration] = useState(0);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
-  const audio = useRef<HTMLAudioElement>(null);
   const musicInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const sorted = useMemo(() => getSortedFrames(doc.frames), [doc.frames]);
+  const music = doc.musicAsset ? editor.assets[doc.musicAsset] : undefined;
+  const length = Math.max(
+    1000,
+    ...sorted.map((f) => f.startTime + f.duration),
+    ...(doc.audioMarkers ?? []).map((m) => m.timeMs)
+  );
+  const activeLoop = looping && range && range.end > range.start ? range : undefined;
+  const playback = useRehearsalPlayback(music, length, rate, activeLoop, sorted[0]?.startTime ?? 0);
+  const { time, playing, duration, seek, pause } = playback;
+  const interval = range ?? { start: 0, end: Math.round(duration) };
+  useEffect(() => {
+    if (playback.error) setMessage(playback.error);
+  }, [playback.error]);
+  useEffect(() => {
+    if (range && range.end > Math.round(duration)) {
+      setRange(undefined);
+      setLooping(false);
+    }
+  }, [duration, range]);
   const frame =
     sorted.find((item) => item.id === selectedFrameId) ??
     sorted.filter((item) => item.startTime <= time).at(-1) ??
@@ -82,14 +124,14 @@ export default function MobileEditor({
     () => [...getEffectivelyLockedPerformerIds(doc.performers, doc.performerGroups)],
     [doc.performers, doc.performerGroups]
   );
-  const selectedActor = doc.performers.find((actor) => actor.id === selected[0]);
-  const duration = Math.max(...sorted.map((f) => f.startTime + f.duration), audioDuration, 1000);
   const previewing = playing || Math.abs(time - (frame?.startTime ?? 0)) > 1;
-  const displayFrame = previewing ? sorted.filter((item) => item.startTime <= time).at(-1) ?? frame : frame;
+  const displayFrame = previewing ? findEditableFrameAtTime(time, sorted) ?? frame : frame;
   const displayFrameIndex = sorted.findIndex((item) => item.id === displayFrame?.id);
-  const visibleSelection = selected.filter(
-    (actorId) => doc.performers.some((actor) => actor.id === actorId) && frame?.positions[actorId]
-  );
+  const visibleSelection = frame
+    ? onStage(doc, frame)
+        .filter((actor) => selected.includes(actor.id))
+        .map((p) => p.id)
+    : [];
   const scene = useMemo(
     () => evaluateSceneStateAtTime(time, doc.frames, doc.performers, doc.transitions ?? []),
     [time, doc.frames, doc.performers, doc.transitions]
@@ -125,18 +167,18 @@ export default function MobileEditor({
     };
     return walk(doc.modelAssets) as typeof doc.modelAssets;
   }, [doc.modelAssets, mediaUrls]);
-  const openSheet = (next: Sheet) => {
-    if (frame) setTime(frame.startTime);
-    setPlaying(false);
-    setPreview(null);
-    setSheet(next);
-  };
   const selectFrame = (next: Frame) => {
-    setPlaying(false);
     setPreview(null);
     setSelectedFrameId(next.id);
-    setTime(next.startTime);
-    if (audio.current) audio.current.currentTime = next.startTime / 1000;
+    seek(next.startTime);
+  };
+  const openSheet = (next: Sheet) => {
+    pause();
+    setPreview(null);
+    if (next !== 'timeline' && next !== 'project' && next !== 'video' && previewing) {
+      if (displayFrame) selectFrame(displayFrame);
+    }
+    setSheet(next);
   };
   const run = async (operation: () => Promise<void>) => {
     if (busy) return;
@@ -150,14 +192,16 @@ export default function MobileEditor({
     }
   };
   const leave = async () => {
-    setPlaying(false);
+    pause();
     await editor.flush();
     onExit();
   };
   const backAction = useRef(() => undefined as void);
   backAction.current = () => {
     if (busy) return;
-    if (sheet) setSheet(null);
+    if (sheet === 'models' && document.querySelector('[data-mobile-model]')) {
+      document.querySelector<HTMLButtonElement>('[data-mobile-model] header button')?.click();
+    } else if (sheet) setSheet(null);
     else if (visibleSelection.length) setSelected([]);
     else void run(leave);
   };
@@ -173,65 +217,12 @@ export default function MobileEditor({
       remove?.();
     };
   }, []);
-  const playbackStart = useRef({ time: 0, clock: 0 });
-  const togglePlayback = async () => {
-    if (playing) {
-      setPlaying(false);
-      return;
-    }
-    const next = time >= duration - 10 ? 0 : time;
-    if (audio.current && doc.musicAsset && mediaUrls[doc.musicAsset]) {
-      audio.current.currentTime = next / 1000;
-      try {
-        await audio.current.play();
-      } catch {
-        setMessage('音乐无法播放，请检查格式或重新导入 MP3 / WAV。');
-        return;
-      }
-    }
-    setTime(next);
-    playbackStart.current = { time: next, clock: performance.now() };
-    setPreview(null);
-    setPlaying(true);
-  };
-  useEffect(() => {
-    if (!playing) {
-      audio.current?.pause();
-      return;
-    }
-    let raf = 0;
-    const tick = () => {
-      const next =
-        audio.current && !audio.current.paused && !audio.current.ended
-          ? audio.current.currentTime * 1000
-          : playbackStart.current.time + performance.now() - playbackStart.current.clock;
-      if (next >= duration) {
-        setTime(duration);
-        setPlaying(false);
-        return;
-      }
-      setTime(next);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(raf);
-    };
-  }, [playing, duration]);
-  useEffect(() => {
-    const pause = () => {
-      if (document.visibilityState === 'hidden') setPlaying(false);
-    };
-    document.addEventListener('visibilitychange', pause);
-    return () => document.removeEventListener('visibilitychange', pause);
-  }, []);
+  // 增删、调时、撤销时跟随原编辑目标；单纯拖动播放头不改变编辑状态。
   useEffect(() => {
     if (!frame) return;
-    if (frame.id !== selectedFrameId) {
-      setSelectedFrameId(frame.id);
-      setTime(frame.startTime);
-    }
-  }, [frame, selectedFrameId]);
+    setSelectedFrameId(frame.id);
+    seek(frame.startTime);
+  }, [frame?.id, frame?.startTime]);
   const finishDrag = (_ids: string[], updates?: { id: string; pos: Position }[]) => {
     setPreview(null);
     if (
@@ -240,25 +231,33 @@ export default function MobileEditor({
       !updates.some(
         ({ id: actorId, pos }) =>
           Math.abs(pos.x - (frame.positions[actorId]?.x ?? pos.x)) > 0.001 ||
-          Math.abs(pos.y - (frame.positions[actorId]?.y ?? pos.y)) > 0.001
+          Math.abs(pos.y - (frame.positions[actorId]?.y ?? pos.y)) > 0.001 ||
+          Math.abs((pos.z ?? 0) - (frame.positions[actorId]?.z ?? 0)) > 0.001
       )
     )
       return;
     commit(moveActors(doc, frame.id, updates));
   };
   const undo = (type: 'undo' | 'redo') => {
-    setPlaying(false);
+    pause();
     setPreview(null);
     editor.dispatch({ type });
   };
-  const changeActor = (updates: Partial<Performer>) => {
-    if (!selectedActor) return;
-    commit({
-      ...doc,
-      performers: doc.performers.map((actor) =>
-        actor.id === selectedActor.id ? { ...actor, ...updates } : actor
-      ),
-    });
+  const copy = (ids?: string[], duplicate = false) => {
+    if (!frame) return;
+    const clip = copySelection(id, doc, editor.assets, frame, ids);
+    if (duplicate) return paste(clip);
+    setMessage('已复制。在此项目或另一项目的「项目与分享」中粘贴。');
+    setSheet(null);
+  };
+  const paste = (clip = currentClipboard()) => {
+    if (!frame || !clip) return;
+    const result = pasteSelection(id, doc, displayFrame ?? frame, editor.assets, clip);
+    editor.setAssets(result.assets);
+    commit(result.document);
+    setSelected(result.selected);
+    selectFrame(result.frame);
+    setSheet(null);
   };
   const chooseMusic = (file?: File) =>
     run(async () => {
@@ -267,15 +266,16 @@ export default function MobileEditor({
       const path = `assets/audio/${newId()}-${file.name.replace(/[^\p{L}\p{N}._-]/gu, '_')}`;
       editor.setAssets({ ...editor.assets, [path]: file });
       commit({ ...doc, musicAsset: path, musicName: file.name });
-      setPlaying(false);
-      setAudioDuration(0);
+      pause();
+      setRange(undefined);
+      setLooping(false);
       setMessage('音乐已添加，完整项目包会一起保存音乐。');
     });
   const exportProject = () =>
     run(async () => {
-      setPlaying(false);
+      pause();
       await editor.flush();
-      const file = await writeProjectPackage(doc, editor.assets);
+      const file = await writeProjectPackage(doc, editor.exportAssets);
       await shareProjectFile(file, doc.name);
       setMessage('已交给系统分享或下载。请在接收端确认文件保存完成。');
     });
@@ -328,6 +328,19 @@ export default function MobileEditor({
         >
           {sequenceCollapsed ? <PanelRightOpen size={21} /> : <PanelRightClose size={21} />}
         </button>
+        <button
+          className={'mobile-icon mobile-view-button' + (three ? ' active' : '')}
+          aria-label={three ? '切换到 2D 舞台' : '切换到 3D 舞台'}
+          aria-pressed={three}
+          onClick={() => {
+            setThree(!three);
+            setMode('select');
+            setPreview(null);
+          }}
+        >
+          <Box size={16} />
+          {three ? '2D' : '3D'}
+        </button>
         <button className="mobile-icon" aria-label="项目与分享" onClick={() => openSheet('project')}>
           <MoreHorizontal size={22} />
         </button>
@@ -362,7 +375,7 @@ export default function MobileEditor({
                 aria-label="吸附到网格"
                 aria-pressed={snap}
                 title={snap ? '关闭网格吸附' : '开启网格吸附'}
-                onClick={() => setSnap((value) => !value)}
+                onClick={() => setView({ ...view, snap: !snap })}
               >
                 <Magnet size={19} />
               </button>
@@ -375,7 +388,57 @@ export default function MobileEditor({
               </button>
             </div>
           </div>
-          {frame ? (
+          {frame && three ? (
+            <MobileRenderBoundary onExit={() => setThree(false)}>
+              <Suspense fallback={<p className="mobile-empty">正在加载 3D 舞台…</p>}>
+                <MobileStage3D
+                  key={resetView}
+                  doc={doc}
+                  frame={frame}
+                  commit={commit}
+                  stageConfig={doc.stageConfig}
+                  performers={doc.performers}
+                  modelAssets={runtimeModels}
+                  mediaCache={mediaUrls}
+                  currentTime={time}
+                  isPlaying={playing}
+                  readonly={previewing}
+                  gridScale={grid}
+                  snapToGrid={snap}
+                  showDirectionArrows={arrows}
+                  showLabels={labels}
+                  positions={previewing ? scene.positions : preview ?? frame.positions}
+                  rotations={previewing ? scene.rotations : frame.rotations}
+                  hiddenGroupIds={previewing ? scene.hiddenGroupIds : frame.hiddenGroupIds}
+                  lockedPerformerIds={locked}
+                  selectedIds={selected}
+                  onSelect={(ids) => {
+                    const first = ids[0];
+                    setSelected(
+                      mode === 'multi' && first
+                        ? selected.includes(first)
+                          ? selected.filter((item) => item !== first)
+                          : [...selected, first]
+                        : ids
+                    );
+                  }}
+                  onPositionChange={(updates) =>
+                    setPreview({
+                      ...frame.positions,
+                      ...Object.fromEntries(
+                        updates.map((item) => [item.id, { ...frame.positions[item.id], ...item.pos }])
+                      ),
+                    })
+                  }
+                  onDragEnd={finishDrag}
+                  onOpenPerformerEditor={(id) => {
+                    setSelected([id]);
+                    openSheet('actors');
+                  }}
+                />
+              </Suspense>
+            </MobileRenderBoundary>
+          ) : frame ? (
             <Stage
               touchMode={mode}
               viewResetKey={resetView}
@@ -400,8 +463,14 @@ export default function MobileEditor({
               stageConfig={doc.stageConfig}
               readonly={previewing}
               showLabels={labels}
-              showDirectionArrows={false}
-              gridScale={1}
+              showDirectionArrows={arrows}
+              performerDisplayScale={view.scale}
+              transitionPaths={
+                previewing
+                  ? rehearsalTransitionPaths(time, sorted, doc.performers, doc.transitions ?? [], selected[0])
+                  : []
+              }
+              gridScale={grid}
               snapToGrid={snap}
               mediaCache={mediaUrls}
               modelAssets={runtimeModels}
@@ -421,12 +490,7 @@ export default function MobileEditor({
                     name: '开场',
                     startTime: 0,
                     duration: 4000,
-                    positions: Object.fromEntries(
-                      doc.performers.map((actor, index) => [
-                        actor.id,
-                        { x: 20 + (index % 6) * 12, y: 25 + (Math.floor(index / 6) % 5) * 12 },
-                      ])
-                    ),
+                    positions: initialPositions(doc.performers),
                   };
                   commit({ ...doc, frames: [next] });
                   setSelectedFrameId(next.id);
@@ -461,7 +525,9 @@ export default function MobileEditor({
             </div>
           )}
           <p className="mobile-gesture-hint">
-            {mode === 'pan'
+            {three
+              ? '单指旋转视角 · 双指缩放 · 选择道具可旋转或缩放'
+              : mode === 'pan'
               ? '单指平移视角 · 双指缩放'
               : mode === 'multi'
               ? '点选多位演员，再切回移动整体拖动'
@@ -478,13 +544,27 @@ export default function MobileEditor({
           duration={duration}
           collapsed={sequenceCollapsed}
           onSelect={selectFrame}
-          onPlay={() => void togglePlayback()}
-          onMusic={() => musicInput.current?.click()}
-          onSeek={(next) => {
-            setPlaying(false);
-            setTime(next);
-            if (audio.current) audio.current.currentTime = next / 1000;
+          rate={rate}
+          looping={Boolean(activeLoop)}
+          onTimeline={() => openSheet('timeline')}
+          onLayout={() => openSheet('layout')}
+          onTransition={() => openSheet('transition')}
+          onPlay={() => {
+            setPreview(null);
+            void playback.toggle();
           }}
+          onMusic={() => musicInput.current?.click()}
+          onMarker={() => {
+            const markers = doc.audioMarkers ?? [];
+            const marker = {
+              id: newId(),
+              label: '标记 ' + (markers.length + 1),
+              timeMs: Math.round(time),
+              color: '#fbbf24',
+            };
+            commit({ ...doc, audioMarkers: [...markers, marker].sort((a, b) => a.timeMs - b.timeMs) });
+          }}
+          onSeek={seek}
           onEdit={() => {
             if (displayFrame) {
               selectFrame(displayFrame);
@@ -502,6 +582,10 @@ export default function MobileEditor({
         />
       </div>
       <MobileTools
+        three={three}
+        onModels={() => openSheet('models')}
+        onTimeline={() => openSheet('timeline')}
+        onLayout={() => openSheet('layout')}
         mode={mode}
         onMode={setMode}
         onActors={() => openSheet('actors')}
@@ -519,17 +603,11 @@ export default function MobileEditor({
         }}
       />
       <audio
-        ref={audio}
-        src={doc.musicAsset ? mediaUrls[doc.musicAsset] : undefined}
-        onLoadedMetadata={() => {
-          const value = audio.current?.duration;
-          if (value && Number.isFinite(value)) setAudioDuration(value * 1000);
-        }}
+        ref={playback.audio}
+        src={playback.source || undefined}
+        onLoadedMetadata={playback.loaded}
         onError={() => {
-          if (doc.musicAsset) {
-            setPlaying(false);
-            setMessage('音乐无法解码，请更换 MP3 或 WAV 文件。');
-          }
+          if (playback.source) playback.failed();
         }}
       />
       {message && (
@@ -542,255 +620,139 @@ export default function MobileEditor({
       )}
       {sheet === 'actors' && (
         <MobileSheet title="演员与选择" onClose={() => setSheet(null)}>
-          <form
-            className="mobile-add-actor"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const actor: Performer = {
-                id: newId(),
-                name: newActorName.trim() || `演员 ${doc.performers.length + 1}`,
-                label: `${doc.performers.length + 1}`,
-                color: COLORS[doc.performers.length % COLORS.length],
-                shape: 'circle',
-                type: 'performer',
-              };
-              commit(addActor(doc, actor));
-              setSelected([actor.id]);
-              setNewActorName('');
-            }}
-          >
-            <input
-              placeholder="演员姓名"
-              aria-label="新演员姓名"
-              value={newActorName}
-              maxLength={50}
-              onChange={(e) => setNewActorName(e.target.value)}
-            />
-            <button className="mobile-primary">
-              <Plus size={18} /> 添加
-            </button>
-          </form>
-          <div className="mobile-actor-list">
-            {doc.performers.map((actor) => (
-              <button
-                key={actor.id}
-                className={selected.includes(actor.id) ? 'active' : ''}
-                aria-pressed={selected.includes(actor.id)}
-                onClick={() => setSelected([actor.id])}
-              >
-                <i style={{ background: actor.color }} />
-                <span>{actor.name}</span>
-                {locked.includes(actor.id) && <small>已锁定</small>}
-                {selected.includes(actor.id) && <Check size={16} />}
-              </button>
-            ))}
-          </div>
-          {doc.performerGroups.length > 0 && (
-            <div className="mobile-button-row">
-              {doc.performerGroups.map((group) => (
-                <button
-                  className="mobile-secondary"
-                  key={group.id}
-                  onClick={() => {
-                    setSelected(doc.performers.filter((p) => p.groupId === group.id).map((p) => p.id));
-                    setMode('select');
-                    setSheet(null);
-                  }}
-                >
-                  选择 {group.name}
-                </button>
-              ))}
-            </div>
-          )}
-          {selectedActor && (
-            <div className="mobile-form mobile-actor-detail">
-              <label>
-                姓名
-                <input
-                  value={selectedActor.name}
-                  maxLength={50}
-                  onChange={(e) => changeActor({ name: e.target.value })}
-                />
-              </label>
-              <div className="mobile-color-picker">
-                {COLORS.map((color) => (
-                  <button
-                    key={color}
-                    aria-label={`演员颜色 ${color}`}
-                    aria-pressed={selectedActor.color === color}
-                    style={{ background: color }}
-                    onClick={() => changeActor({ color })}
-                  >
-                    {selectedActor.color === color && <Check size={18} />}
-                  </button>
-                ))}
-              </div>
-              <div className="mobile-fields">
-                <label>
-                  形状
-                  <select
-                    value={selectedActor.shape}
-                    onChange={(e) => changeActor({ shape: e.target.value as Performer['shape'] })}
-                  >
-                    <option value="circle">圆形</option>
-                    <option value="square">方形</option>
-                    <option value="triangle">三角形</option>
-                  </select>
-                </label>
-                <label>
-                  舞台朝向
-                  <input
-                    type="number"
-                    min={0}
-                    max={360}
-                    value={frame?.rotations?.[selectedActor.id] ?? selectedActor.rotation ?? 0}
-                    disabled={locked.includes(selectedActor.id)}
-                    onChange={(e) => {
-                      if (frame)
-                        commit({
-                          ...doc,
-                          frames: doc.frames.map((f) =>
-                            f.id === frame.id
-                              ? {
-                                  ...f,
-                                  rotations: {
-                                    ...f.rotations,
-                                    [selectedActor.id]: Number(e.target.value) % 360,
-                                  },
-                                }
-                              : f
-                          ),
-                        });
-                    }}
-                  />
-                </label>
-              </div>
-              <label className="mobile-toggle">
-                <input
-                  type="checkbox"
-                  checked={Boolean(selectedActor.locked)}
-                  onChange={(e) => changeActor({ locked: e.target.checked })}
-                />{' '}
-                锁定演员位置
-              </label>
-              <button
-                className="mobile-danger"
-                disabled={selected.every((actorId) => locked.includes(actorId))}
-                onClick={() => setSheet('delete-actors')}
-              >
-                <Trash2 size={17} /> 删除所选演员
-              </button>
-            </div>
-          )}
-          {!doc.performers.length && <p className="mobile-muted">添加演员后，可直接在舞台上拖动站位。</p>}
+          <MobileActors
+            doc={doc}
+            frame={frame}
+            locked={locked}
+            selected={selected}
+            select={setSelected}
+            commit={commit}
+            onClose={() => setSheet(null)}
+            onCopy={(duplicate) => copy(selected, duplicate)}
+            onModels={() => setSheet('models')}
+            onDelete={() => setSheet('delete-actors')}
+          />
         </MobileSheet>
       )}
-      {sheet === 'formation' && frame && (
+      {sheet === 'timeline' && (
+        <MobileSheet title="时间轴与音乐标记" onClose={() => setSheet(null)}>
+          <MobileTimeline
+            doc={doc}
+            frames={sorted}
+            music={music}
+            time={time}
+            duration={duration}
+            rate={rate}
+            setRate={setRate}
+            range={interval}
+            setRange={(value) => {
+              setRange(value);
+              if (value.end <= value.start) setLooping(false);
+            }}
+            looping={looping}
+            setLooping={(value) => {
+              setRange(interval);
+              setLooping(value);
+            }}
+            commit={commit}
+            seek={seek}
+            onEdit={(f) => {
+              selectFrame(f);
+              setSheet('formation');
+            }}
+            onPlay={() => {
+              setSheet(null);
+              void playback.playFrom(looping ? interval.start : time >= duration - 10 ? 0 : time);
+            }}
+          />
+        </MobileSheet>
+      )}
+      {(sheet === 'formation' || sheet === 'layout' || sheet === 'transition') && frame && (
         <MobileSheet title="队形设置" onClose={() => setSheet(null)}>
-          <div className="mobile-form">
-            <label>
-              队形名称
-              <input
-                value={frame.name}
-                maxLength={80}
-                onChange={(e) =>
-                  commit({
-                    ...doc,
-                    frames: doc.frames.map((f) => (f.id === frame.id ? { ...f, name: e.target.value } : f)),
-                  })
-                }
-              />
-            </label>
-            <label>
-              保持时长（秒）
-              <MobileNumberInput
-                min={0.1}
-                max={600}
-                step={0.1}
-                value={frame.duration / 1000}
-                onValueChange={(value) => commit(changeFormationDuration(doc, frame.id, value * 1000))}
-              />
-            </label>
-            <p className="mobile-muted">调整时长会同步平移后续队形，保留原有转场间隔与路径。</p>
-            <label>
-              排练备注
-              <textarea
-                value={frame.notes ?? ''}
-                rows={3}
-                maxLength={4000}
-                placeholder="这段队形需要注意什么？"
-                onChange={(e) =>
-                  commit({
-                    ...doc,
-                    frames: doc.frames.map((f) => (f.id === frame.id ? { ...f, notes: e.target.value } : f)),
-                  })
-                }
-              />
-            </label>
-            <button
-              className="mobile-danger"
-              disabled={sorted.length <= 1}
-              onClick={() => setSheet('delete-frame')}
-            >
-              <Trash2 size={17} /> 删除队形
-            </button>
-          </div>
+          <MobileFormation
+            doc={doc}
+            frame={frame}
+            sorted={sorted}
+            selected={selected}
+            commit={commit}
+            onAdd={() => {
+              const nextId = newId();
+              const next = duplicateFormation(doc, frame.id, nextId);
+              const added = next.frames.find((item) => item.id === nextId);
+              if (!added) return;
+              added.notes = '';
+              added.name = '队形 ' + next.frames.length;
+              commit(next);
+              selectFrame(added);
+              setSheet(null);
+            }}
+            initialTab={sheet === 'layout' ? '排布' : sheet === 'transition' ? '转场' : '队形'}
+            onClose={() => setSheet(null)}
+            onDelete={() => setSheet('delete-frame')}
+            onCopy={() => copy()}
+            onSelect={setSelected}
+          />
         </MobileSheet>
       )}
       {sheet === 'stage' && (
         <MobileSheet title="舞台设置" onClose={() => setSheet(null)}>
-          <div className="mobile-form">
-            <div className="mobile-fields">
-              {(['width', 'depth', 'wingWidth'] as const).map((key) => (
-                <label key={key}>
-                  {{ width: '宽度（米）', depth: '深度（米）', wingWidth: '侧台（米）' }[key]}
-                  <MobileNumberInput
-                    step={0.5}
-                    min={key === 'wingWidth' ? 0 : 1}
-                    max={100}
-                    value={doc.stageConfig[key] ?? 0}
-                    onValueChange={(value) =>
-                      commit({
-                        ...doc,
-                        stageConfig: {
-                          ...doc.stageConfig,
-                          [key]: Math.min(100, Math.max(key === 'wingWidth' ? 0 : 1, value)),
-                        },
-                      })
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-            <label className="mobile-toggle">
-              <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} /> 松手吸附到
-              1 米网格
-            </label>
-            <label className="mobile-toggle">
-              <input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} />{' '}
-              显示演员姓名
-            </label>
-            <label className="mobile-toggle">
-              <input
-                type="checkbox"
-                checked={doc.stageConfig.showStageLines !== false}
-                onChange={(e) =>
-                  commit({ ...doc, stageConfig: { ...doc.stageConfig, showStageLines: e.target.checked } })
+          <MobileStageSettings
+            stage={doc.stageConfig}
+            view={view}
+            setView={setView}
+            save={(patch, assets) => {
+              if (assets) editor.setAssets({ ...editor.assets, ...assets });
+              commit({ ...doc, stageConfig: { ...doc.stageConfig, ...patch } });
+            }}
+            reset={() => {
+              setResetView((value) => value + 1);
+              setSheet(null);
+            }}
+          />
+        </MobileSheet>
+      )}
+      {sheet === 'models' && (
+        <MobileRenderBoundary onExit={() => setSheet(null)}>
+          <Suspense fallback={<p>正在加载模型库…</p>}>
+            <MobileModels
+              assets={editor.assets}
+              doc={doc}
+              frame={frame}
+              models={runtimeModels}
+              close={() => setSheet(null)}
+              save={(next, assets, actorId) => {
+                if (assets) editor.setAssets({ ...editor.assets, ...assets });
+                commit(next);
+                if (actorId) {
+                  setSelected([actorId]);
+                  setSheet(null);
                 }
-              />{' '}
-              显示舞台辅助线
-            </label>
-            <button
-              className="mobile-secondary"
-              onClick={() => {
-                setResetView((value) => value + 1);
-                setSheet(null);
               }}
-            >
-              <RotateCcw size={18} /> 适应屏幕
-            </button>
-            <p className="mobile-muted">手机和电脑使用相同舞台坐标。调整视角不会改变演员位置。</p>
-          </div>
+            />
+          </Suspense>
+        </MobileRenderBoundary>
+      )}
+      {sheet === 'video' && (
+        <MobileSheet
+          title="导出排练视频"
+          onClose={() => {
+            if (!busy) setSheet(null);
+          }}
+        >
+          <Suspense fallback={<p>正在加载导出设置…</p>}>
+            <MobileVideo
+              doc={doc}
+              models={runtimeModels}
+              media={mediaUrls}
+              music={music}
+              view={view}
+              range={interval}
+              setRange={setRange}
+              duration={duration}
+              busy={busy}
+              run={run}
+            />
+          </Suspense>
         </MobileSheet>
       )}
       {sheet === 'project' && (
@@ -825,16 +787,96 @@ export default function MobileEditor({
             <button className="mobile-primary" disabled={busy} onClick={() => void exportProject()}>
               <Share2 size={18} /> {busy ? '正在处理…' : '分享完整项目包'}
             </button>
+            <button className="mobile-secondary" disabled={busy || !frame} onClick={() => setSheet('video')}>
+              <Film size={18} />
+              导出排练视频
+            </button>
+            <button
+              className="mobile-secondary"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const json = JSON.stringify(createChoreographyDocument(doc), null, 2);
+                  await shareProjectFile(new Blob([json], { type: 'application/json' }), doc.name, 'json');
+                })
+              }
+            >
+              导出编排 JSON（不含素材）
+            </button>
+            {currentClipboard() && (
+              <button className="mobile-secondary" disabled={!frame} onClick={() => paste()}>
+                <ClipboardPaste size={18} />
+                粘贴{currentClipboard()?.payload.kind === 'formation' ? '队形' : '演员或道具'}
+              </button>
+            )}
+            <button className="mobile-secondary" onClick={() => openSheet('models')}>
+              3D 模型库
+            </button>
+            {doc.musicAsset && (
+              <button
+                className="mobile-secondary"
+                onClick={() => commit({ ...doc, musicName: null, musicAsset: null })}
+              >
+                移除音乐
+              </button>
+            )}
             <button className="mobile-secondary" disabled={busy} onClick={() => musicInput.current?.click()}>
               <Music2 size={18} /> {doc.musicName ? `更换音乐 · ${doc.musicName}` : '导入排练音乐'}
             </button>
             <button className="mobile-secondary" disabled={busy} onClick={() => void run(editor.flush)}>
               <Save size={18} /> 立即保存 / 重试
             </button>
+            <button
+              className="mobile-secondary"
+              disabled={busy}
+              onClick={() => editor.setRecovery({ savedAt: Date.now(), document: doc })}
+            >
+              {editor.recovery ? '更新恢复点' : '保存恢复点'}
+            </button>
+            {editor.recovery && (
+              <button
+                className="mobile-secondary"
+                disabled={busy}
+                onClick={() => {
+                  const recovery = editor.recovery;
+                  if (!recovery) return;
+                  commit(recovery.document);
+                  setSelected([]);
+                  setSheet(null);
+                }}
+              >
+                恢复至 {new Date(editor.recovery.savedAt).toLocaleString('zh-CN')}（可撤销）
+              </button>
+            )}
+            <button className="mobile-danger" onClick={() => setSheet('reset')}>
+              重置编排
+            </button>
             <p className="mobile-muted">
               电脑端选择“导入完整项目包”打开导出的
               .zip。每次导入创建新项目，不覆盖已有版本。当前采用文件互传，不是云端自动同步。
             </p>
+          </div>
+        </MobileSheet>
+      )}
+      {sheet === 'reset' && (
+        <MobileSheet title="重置当前编排？" onClose={() => setSheet(null)}>
+          <p>演员、道具、队形与音乐将清空。可先保存独立副本，已有恢复点保持不变。</p>
+          <div className="mobile-button-row">
+            <button className="mobile-secondary" onClick={() => setSheet(null)}>
+              取消
+            </button>
+            <button
+              className="mobile-danger"
+              onClick={() => {
+                commit(createMobileDocument(doc.name, newId));
+                setSelected([]);
+                setRange(undefined);
+                setLooping(false);
+                setSheet(null);
+              }}
+            >
+              确认重置
+            </button>
           </div>
         </MobileSheet>
       )}

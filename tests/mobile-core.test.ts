@@ -8,6 +8,8 @@ import 'fake-indexeddb/auto';
 import {
   createMobileDocument,
   addActor,
+  initialPositions,
+  removeFormation,
   moveActors,
   nudgeActors,
   removeActors,
@@ -30,6 +32,10 @@ import {
   deleteMobileProject,
 } from '../mobile/project-store';
 import { createLegacyUnitBoxAsset } from '../electron/model-asset-contract';
+import { applyLayout, captureFormation, editTransition, reorderFormation, shiftStart, spacingWarnings } from '../mobile/choreography';
+import { copySelection, pasteSelection } from '../mobile/clipboard';
+import { inspectMobileGlb } from '../mobile/models';
+import { createChoreographyDocument } from '../electron/project-document';
 import { pinchViewport } from '../mobile/gestures';
 import {
   DEFAULT_REHEARSAL_DISPLAY,
@@ -390,4 +396,94 @@ test('rehearsal paths follow the highlighted performer and only exist between fo
   assert.deepEqual(paths(1500), []);
   delete doc.frames[1].positions.p2;
   assert.deepEqual(paths(1500, 'p2'), []);
+});
+
+test('80 人开场不重叠，排布保留高度、锁定对象和隐藏组', () => {
+  const doc = fixture();
+  const positions = Object.values(initialPositions(Array.from({ length: 80 }, (_, i) => ({
+    ...doc.performers[0], id: String(i),
+  }))));
+  assert.equal(new Set(positions.map(p => p.x + ',' + p.y)).size, 80);
+  assert.ok(positions.every(p => p.x > 0 && p.y > 0 && p.x < 100 && p.y < 100));
+  const moved = applyLayout(doc, doc.frames[0], [], '左右镜像', 1);
+  assert.deepEqual(moved.frames[0].positions.p1, { x: 80, y: 30, z: 2 });
+  assert.deepEqual(moved.frames[0].positions.p2, doc.frames[0].positions.p2);
+  doc.frames[0].positions.p2 = { x: 21, y: 30, z: 2 };
+  assert.equal(spacingWarnings(doc, doc.frames[0], 0.5).length, 1);
+  doc.frames[0].hiddenGroupIds = ['g1'];
+  assert.equal(spacingWarnings(doc, doc.frames[0], 0.5).length, 0);
+  assert.equal(applyLayout(doc, doc.frames[0], [], '左右镜像', 1), doc);
+});
+
+test('转场不越界，调序清理失效路径，音乐标记固定在拍点', () => {
+  const doc = fixture();
+  const [a, b] = doc.frames;
+  const edited = editTransition(doc, a, b, { duration: 5000 });
+  assert.equal(edited.transitions?.[0].duration, 2000);
+  assert.equal(editTransition(doc, a, b, { actorId: 'p2', motion: null }), doc);
+  const changed = shiftStart(edited, b.id, 4500);
+  assert.equal(changed.transitions?.[0].duration, 500);
+  assert.deepEqual(changed.audioMarkers, doc.audioMarkers);
+  const swapped = reorderFormation(changed, a.id, 1);
+  assert.deepEqual(swapped.frames.map(f => f.id), ['f2', 'f1']);
+  assert.deepEqual(swapped.transitions, []);
+  assert.deepEqual(doc.frames.map(f => f.id), ['f1', 'f2']);
+  const note = doc.performerNotes![0];
+  note.items = [{ id: 'lamp', type: 'carry', frameId: 'f2', name: '灯笼' }];
+  assert.deepEqual(removeFormation(doc, 'f2').performerNotes?.[0].items, []);
+});
+
+test('跨项目粘贴重映射模型文件，保留目标同名素材，不携带音乐', () => {
+  const doc = fixture();
+  const model = Object.values(doc.modelAssets)[0];
+  const path = 'assets/models/box/thumbnail.png';
+  model.thumbnail = { assetPath: path };
+  doc.performers[0].modelAssetId = model.id;
+  const file = new Blob(['source']);
+  const clip = copySelection('src', doc, { [path]: file, [doc.musicAsset!]: new Blob() }, doc.frames[0], ['p1']);
+  const dest = fixture();
+  const old = new Blob(['prior']);
+  const result = pasteSelection('other', dest, dest.frames[0], { [path]: old }, clip);
+  const added = result.document.performers.at(-1)!;
+  assert.notEqual(added.id, 'p1');
+  assert.notEqual(added.modelAssetId, model.id);
+  const nextPath = result.document.modelAssets[added.modelAssetId!].thumbnail!.assetPath;
+  assert.notEqual(nextPath, path);
+  assert.equal(result.assets[path], old);
+  assert.equal(result.assets[nextPath], file);
+  assert.equal(Object.keys(result.assets).length, 2);
+});
+
+test('本机恢复点保存原有素材，编排 JSON 与桌面一致且不含文件', async () => {
+  const original = fixture();
+  const reset = createMobileDocument('重置', () => 'new');
+  const path = original.musicAsset!;
+  await saveMobileProject('restore', reset, { [path]: new Blob(['original']) }, undefined, {
+    savedAt: 123, document: original,
+  });
+  const project = await loadMobileProject('restore');
+  assert.deepEqual(project.recovery?.document, original);
+  assert.equal(await project.assets[path].text(), 'original');
+  assert.equal(project.document.name, reset.name);
+  assert.equal('recovery' in (await listMobileProjects()).find(p => p.id === 'restore')!, false);
+  await deleteMobileProject('restore');
+  const json = createChoreographyDocument(original);
+  assert.equal('musicAsset' in json || 'modelAssets' in json, false);
+  assert.equal(json.format, 'cosstage-choreography');
+  assert.deepEqual(parseMobileDocument(json).frames, original.frames);
+  await assert.rejects(inspectMobileGlb(new File(['broken'], 'bad.glb')), /GLB 2.0/);
+});
+
+test('在播放头插入队形拆分停留或转场，不平移后续拍点', () => {
+  const doc = fixture();
+  const hold = captureFormation(doc, 1500, 'hold')!;
+  assert.deepEqual(hold.document.frames.map(f => f.startTime), [0, 1500, 6000]);
+  assert.deepEqual(hold.document.frames.map(f => f.duration), [1500, 2500, 4000]);
+  assert.equal(hold.document.transitions?.[0].fromFrameId, 'hold');
+  const gap = captureFormation(doc, 5000, 'gap')!;
+  assert.deepEqual(gap.document.transitions, []);
+  assert.equal(gap.frame.duration, 100);
+  assert.notEqual(gap.frame.positions.p1.x, doc.frames[0].positions.p1.x);
+  assert.equal(captureFormation(doc, 5999, 'discard'), undefined);
+  assert.equal(doc.frames[0].duration, 4000);
 });

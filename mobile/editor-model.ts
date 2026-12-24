@@ -51,9 +51,38 @@ export function moveActors(
     }),
   };
 }
-export function addActor(document: ProjectDocument, performer: Performer): ProjectDocument {
-  const index = document.performers.length;
-  const position = { x: 20 + (index % 6) * 12, y: 25 + (Math.floor(index / 6) % 5) * 12 };
+// 按舞台比例安排初始站位，最后一排也保持居中。
+export function initialPositions(performers: Performer[]): Record<string, Position> {
+  const count = performers.length;
+  if (!count) return {};
+  const rows = Math.ceil(count / Math.max(6, Math.ceil(Math.sqrt(count * 1.75))));
+  const columns = Math.ceil(count / rows);
+  const dx = Math.min(17, 88 / Math.max(1, columns - 1));
+  const dy = Math.min(32, 80 / Math.max(1, rows - 1));
+  return Object.fromEntries(
+    performers.map(({ id }, index) => {
+      const row = Math.floor(index / columns);
+      const length = Math.min(columns, count - row * columns);
+      return [
+        id,
+        { x: 50 + ((index % columns) - (length - 1) / 2) * dx, y: 50 + (row - (rows - 1) / 2) * dy },
+      ];
+    })
+  );
+}
+
+export function addActor(document: ProjectDocument, performer: Performer, frameId?: string): ProjectDocument {
+  // 追加时寻找空位，避免改动已经排好的演员。
+  const current = document.frames.find((f) => f.id === frameId) ?? document.frames[0];
+  const occupied = Object.values(current?.positions ?? {});
+  const candidates = Array.from({ length: 120 }, (_, i) => ({
+    x: 6 + (i % 12) * 8, y: 5 + Math.floor(i / 12) * 10,
+  }));
+  const distance = (p: Position) => Math.hypot(p.x - 50, p.y - 50);
+  const center = { x: 50, y: 50 };
+  const position = [center, ...candidates.sort((a, b) => distance(a) - distance(b))].find(
+    point => occupied.every(p => Math.hypot(point.x - p.x, point.y - p.y) >= 6)
+  ) ?? center;
   return {
     ...document,
     performers: [...document.performers, performer],
@@ -115,7 +144,12 @@ export function removeFormation(document: ProjectDocument, id: string): ProjectD
     ...document,
     frames: document.frames.filter((frame) => frame.id !== id),
     transitions: document.transitions?.filter((t) => t.fromFrameId !== id && t.toFrameId !== id),
-    performerNotes: document.performerNotes?.filter((note) => note.frameId !== id),
+    performerNotes: document.performerNotes
+      ?.filter((note) => note.frameId !== id)
+      .map((note) => ({
+        ...note,
+        items: note.items.filter((item) => item.frameId !== id),
+      })),
   };
 }
 export function changeFormationDuration(

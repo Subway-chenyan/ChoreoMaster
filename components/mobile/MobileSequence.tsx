@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { ChevronLeft, ChevronRight, Copy, Layers, Music2, Pause, Play, Settings2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Flag, Layers, Music2, Pause, Play, Settings2 } from 'lucide-react';
+import { isKeyframeFrame, formatFrameDuration } from '../../utils/frame-keyframes';
 import type { Frame, ProjectDocument } from '../../types';
 
-const timeLabel = (ms: number) =>
+export const timeLabel = (ms: number) =>
   `${Math.floor(ms / 60000)
     .toString()
     .padStart(2, '0')}:${Math.floor((ms / 1000) % 60)
@@ -16,7 +17,7 @@ function FormationPreview({ frame, document }: { frame: Frame; document: Project
       <path d="M50 1v58M1 30h98" stroke="#334155" strokeDasharray="2 3" />
       {document.performers.slice(0, 120).map((actor) => {
         const pos = frame.positions[actor.id];
-        return pos ? (
+        return pos && !(actor.groupId && frame.hiddenGroupIds?.includes(actor.groupId)) ? (
           <circle
             key={actor.id}
             cx={Math.max(3, Math.min(97, pos.x))}
@@ -43,6 +44,12 @@ interface Props {
   onPlay: () => void;
   onSeek: (time: number) => void;
   onMusic: () => void;
+  onMarker: () => void;
+  onTimeline: () => void;
+  onLayout: () => void;
+  onTransition: () => void;
+  rate: number;
+  looping: boolean;
   onEdit: () => void;
   onDuplicate: () => void;
 }
@@ -112,27 +119,46 @@ export function MobileSequence(props: Props) {
         >
           <ChevronRight size={22} />
         </button>
-        <span className="mobile-clock">
+        <button className="mobile-clock" aria-label="时间轴与音乐标记" onClick={props.onTimeline}>
           {timeLabel(time)} <small>/ {timeLabel(duration)}</small>
-        </span>
-        <button className="mobile-icon mobile-music-button" aria-label="导入音乐" onClick={onMusic}>
-          <Music2 size={20} />
+          <b>
+            {props.looping ? '循环 ' : ''}
+            {props.rate === 1 ? '时间轴' : props.rate + '×'}
+          </b>
+        </button>
+        <button
+          className="mobile-icon mobile-music-button"
+          aria-label={playing ? '记下当前拍点' : '导入音乐'}
+          onClick={playing ? props.onMarker : onMusic}
+        >
+          {playing ? <Flag size={20} color="#fbbf24" /> : <Music2 size={20} />}
         </button>
       </div>
-      <input
-        className="mobile-scrubber"
-        aria-label="播放位置"
-        type="range"
-        min={0}
-        max={duration}
-        step={50}
-        value={time}
-        onChange={(event) => onSeek(Number(event.target.value))}
-      />
+      <div className="mobile-track">
+        {document.audioMarkers?.map((m) => (
+          <i key={m.id} style={{ left: (m.timeMs / duration) * 100 + '%', background: m.color }} />
+        ))}
+        <input
+          className="mobile-scrubber"
+          aria-label="播放位置"
+          type="range"
+          min={0}
+          max={duration}
+          step={50}
+          value={time}
+          onChange={(event) => onSeek(Number(event.target.value))}
+        />
+      </div>
       <div className="mobile-sequence-heading">
         <span>
           <Layers size={15} /> 队形 <small>{frames.length}</small>
         </span>
+        <button disabled={frameIndex < 0} onClick={props.onLayout}>
+          排布
+        </button>
+        <button disabled={frameIndex < 0} onClick={props.onTransition}>
+          转场
+        </button>
         <button
           className="mobile-icon"
           aria-label="编辑时长与备注"
@@ -157,7 +183,11 @@ export function MobileSequence(props: Props) {
             <span>
               <b>{String(index + 1).padStart(2, '0')}</b> {frame.name}
             </span>
-            <small>{(frame.duration / 1000).toFixed(1)} 秒</small>
+            <small className={isKeyframeFrame(frame) ? 'mobile-keyframe' : ''}>
+              {isKeyframeFrame(frame) ? '关键帧 ' : ''}
+              {formatFrameDuration(frame.duration)}
+              {frame.notes ? ' · 备注' : ''}
+            </small>
           </button>
         ))}
       </div>

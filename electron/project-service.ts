@@ -4,11 +4,10 @@ import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import * as archiver from 'archiver';
 import unzipper from 'unzipper';
-import { parseAudioMarkers, parseProjectDocument } from './project-document.js';
+import { createChoreographyDocument, parseAudioMarkers, parseProjectDocument } from './project-document.js';
 import { PROJECT_SCHEMA_VERSION } from './model-asset-contract.js';
 import type {
   ChoreographyDocument,
-  Performer,
   ProjectAssetKind,
   ProjectAssetResult,
   ProjectDocument,
@@ -18,7 +17,6 @@ import type {
   ProjectRecoverySnapshot,
   ProjectWarning,
   StageBackground,
-  StageConfig,
 } from './project-contract.js';
 import type { ModelAssetFile, ProjectModelAsset } from './model-asset-contract.js';
 
@@ -728,48 +726,6 @@ export async function restoreProjectRecoverySnapshot(
     await fs.rm(created.path, { recursive: true, force: true });
     throw error;
   }
-}
-
-function stripPerformerAssets(performer: Performer): Performer {
-  const {
-    modelAssetId: _modelAssetId,
-    modelAspectLocked: _modelAspectLocked,
-    ...portable
-  } = performer;
-  return portable;
-}
-
-function stripStageAssets(stageConfig: StageConfig): StageConfig {
-  return {
-    width: stageConfig.width,
-    depth: stageConfig.depth,
-    wingWidth: stageConfig.wingWidth,
-    ledWidth: stageConfig.ledWidth,
-    ledHeight: stageConfig.ledHeight,
-    ledBottomHeight: stageConfig.ledBottomHeight,
-    ledContent: stageConfig.ledContent?.type === 'color'
-      ? stageConfig.ledContent
-      : { type: 'none' },
-    showStageLines: stageConfig.showStageLines,
-    ledDistanceFromBack: stageConfig.ledDistanceFromBack,
-    performerLabelFontSize: stageConfig.performerLabelFontSize,
-    propLabelFontSize: stageConfig.propLabelFontSize,
-  };
-}
-
-function createChoreographyDocument(document: ProjectDocument): ChoreographyDocument {
-  return {
-    format: 'cosstage-choreography',
-    schemaVersion: 1,
-    name: document.name,
-    performers: document.performers.map(stripPerformerAssets),
-    performerGroups: document.performerGroups,
-    frames: document.frames,
-    transitions: document.transitions ?? [],
-    audioMarkers: document.audioMarkers ?? [],
-    stageConfig: stripStageAssets(document.stageConfig),
-    performerNotes: document.performerNotes ?? [],
-  };
 }
 
 function parseChoreographyDocument(value: unknown, fallbackName: string): ChoreographyDocument {

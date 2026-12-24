@@ -1,4 +1,3 @@
-import { createHash } from 'crypto';
 import type {
   ModelAssetManifest,
   ModelAssetUsage,
@@ -42,7 +41,7 @@ function preset(
   modelRecipe: ParametricModelRecipe,
   defaultUsage: ModelAssetUsage = 'prop',
 ): ModelAssetManifest {
-  const contentHash = createHash('sha256').update(JSON.stringify({ id, size, modelRecipe })).digest('hex');
+  const contentHash = id;
   return {
     schemaVersion: 1,
     id,
