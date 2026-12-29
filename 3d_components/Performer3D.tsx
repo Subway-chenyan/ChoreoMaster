@@ -4,7 +4,8 @@ import type { ThreeEvent } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { Performer, Position, StageConfig } from '../types';
-import { mapTo3D, mapTo2D, degToRad, getTotalStageWidth } from '../utils/coordinates';
+import { mapTo3D, degToRad } from '../utils/coordinates';
+import { isFrontStageHit, stageDragPosition } from './stage-drag';
 import {
   canStartThreeObjectDrag,
   isMatchingCapturedPointer,
@@ -86,6 +87,8 @@ const Performer3D: React.FC<Performer3DProps> = ({
   const lastPlanePositionRef = useRef<Position | null>(null);
   const capturedPointerRef = useRef<{
     pointerId: number;
+    x: number;
+    y: number;
     target: PointerCaptureApi;
   } | null>(null);
   const onDragEndRef = useRef(onDragEnd);
@@ -94,7 +97,7 @@ const Performer3D: React.FC<Performer3DProps> = ({
     const target = getPointerCaptureApi(event);
     if (!target) return;
     target.setPointerCapture(event.pointerId);
-    capturedPointerRef.current = { pointerId: event.pointerId, target };
+    capturedPointerRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, target };
   }, []);
 
   const releaseCapturedPointer = useCallback(() => {
@@ -126,13 +129,16 @@ const Performer3D: React.FC<Performer3DProps> = ({
 
   useEffect(() => {
     const canvas = gl.domElement;
+    const blur = () => finishActiveDrag();
+    window.addEventListener('blur', blur);
     canvas.addEventListener('pointercancel', handleCanvasPointerTermination);
     canvas.addEventListener('lostpointercapture', handleCanvasPointerTermination);
     return () => {
+      window.removeEventListener('blur', blur);
       canvas.removeEventListener('pointercancel', handleCanvasPointerTermination);
       canvas.removeEventListener('lostpointercapture', handleCanvasPointerTermination);
     };
-  }, [gl, handleCanvasPointerTermination]);
+  }, [finishActiveDrag, gl, handleCanvasPointerTermination]);
 
   useEffect(() => {
     if (dragEnabled) return;
@@ -169,7 +175,8 @@ const Performer3D: React.FC<Performer3DProps> = ({
     if (meshRef.current) {
       // Smoothly interpolate current position to target
       const target = new THREE.Vector3(targetX, targetY, targetZ);
-      currentPositionRef.current.lerp(target, 0.1);
+      if (isPlaneDraggingRef.current || isHeightDraggingRef.current) currentPositionRef.current.copy(target);
+      else currentPositionRef.current.lerp(target, 0.1);
       meshRef.current.position.copy(currentPositionRef.current);
 
       // Smoothly interpolate rotation
@@ -178,28 +185,22 @@ const Performer3D: React.FC<Performer3DProps> = ({
       currentRotationRef.current.slerp(targetQ, 0.1);
       meshRef.current.quaternion.copy(currentRotationRef.current);
     }
-
-    // Handle plane dragging
-    if (isPlaneDraggingRef.current && dragEnabled && onPositionChange) {
-      raycaster.setFromCamera(pointer, camera);
-      const intersectionPoint = new THREE.Vector3();
-      const intersection = raycaster.ray.intersectPlane(dragPlaneRef.current, intersectionPoint);
-      if (intersection) {
-        const clampedPoint = intersectionPoint.sub(dragOffsetRef.current);
-        // Clamp to the full floor, including both wings.
-        const totalWidth = getTotalStageWidth(stageConfig);
-        clampedPoint.x = Math.max(-totalWidth / 2, Math.min(totalWidth / 2, clampedPoint.x));
-        clampedPoint.z = Math.max(-stageConfig.depth / 2, Math.min(stageConfig.depth / 2, clampedPoint.z));
-
-        const newPos = mapTo2D(clampedPoint.x, position.z || 0, clampedPoint.z, stageConfig);
-        lastPlanePositionRef.current = newPos;
-        onPositionChange(newPos);
-      }
-    }
   });
+
+  const handlePlanePointerMove = (event: ThreeEvent<PointerEvent>) => {
+    if (!isPlaneDraggingRef.current || !dragEnabled || !onPositionChange) return;
+    const point = stageDragPosition(
+      event, capturedPointerRef.current, Boolean(lastPlanePositionRef.current),
+      dragPlaneRef.current, dragOffsetRef.current, position.z || 0, stageConfig,
+    );
+    if (!point) return;
+    lastPlanePositionRef.current = point;
+    onPositionChange(point);
+  };
 
   // Plane drag handlers
   const handlePlanePointerDown = useCallback((event: ThreeEvent<PointerEvent>) => {
+    if (!isFrontStageHit(event)) return;
     if (event.button === 2) {
       event.stopPropagation();
       event.nativeEvent.preventDefault();
@@ -245,6 +246,7 @@ const Performer3D: React.FC<Performer3DProps> = ({
 
   // Height drag handlers (vertical arrow)
   const handleHeightDragStart = useCallback((event: ThreeEvent<PointerEvent>) => {
+    if (!isFrontStageHit(event)) return;
     if (!onPositionChange || !canStartThreeObjectDrag({
       dragEnabled,
       readonly: false,
@@ -261,6 +263,7 @@ const Performer3D: React.FC<Performer3DProps> = ({
 
   const handleHeightDragMove = useCallback((event: ThreeEvent<PointerEvent>) => {
     if (!isHeightDraggingRef.current || !dragEnabled || !onPositionChange) return;
+    if (!isMatchingCapturedPointer(capturedPointerRef.current?.pointerId, event.pointerId)) return;
     event.stopPropagation();
 
     const cameraDistance = camera.position.distanceTo(
@@ -319,6 +322,7 @@ const Performer3D: React.FC<Performer3DProps> = ({
       onPointerOver={() => setHover(true)}
       onPointerOut={() => setHover(false)}
       onPointerDown={handlePlanePointerDown}
+      onPointerMove={handlePlanePointerMove}
       onPointerUp={handlePlanePointerUp}
       onPointerCancel={handlePlanePointerCancel}
       onLostPointerCapture={handlePlanePointerCancel}
@@ -375,7 +379,8 @@ const Performer3D: React.FC<Performer3DProps> = ({
           position={[0, performerHeight + 0.5, 0]}
           center
           distanceFactor={10}
-          zIndexRange={[40, 0]}
+          zIndexRange={[10, 0]}
+          style={{ position: 'absolute', pointerEvents: 'none' }}
         >
           <div
             className={`px-2 py-1 rounded font-bold whitespace-nowrap select-none ${isSelected ? 'bg-yellow-400 text-black' : 'bg-black/50 text-white'}`}

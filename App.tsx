@@ -52,9 +52,12 @@ import {
   normalizeStageGridSpacing,
   STAGE_GRID_SPACING_STEP,
 } from './utils/stage-grid';
-import { ZoomIn, ZoomOut, Type, PlusCircle, MinusCircle, HelpCircle, ChevronDown, ChevronUp, ChevronRight, PanelLeftClose, PanelLeftOpen, X, GripHorizontal, SlidersHorizontal, BookOpen, MessageCircle, Eye, EyeOff, Magnet } from 'lucide-react';
+import { Boxes, Undo2, Redo2, ZoomIn, ZoomOut, Type, PlusCircle, MinusCircle, HelpCircle, ChevronDown, ChevronUp, ChevronRight, PanelLeftClose, PanelLeftOpen, X, GripHorizontal, SlidersHorizontal, BookOpen, MessageCircle, Eye, EyeOff, Magnet } from 'lucide-react';
 import { StageConfig } from './types';
 import {
+  applyDirectRotation,
+  planDirectRotation,
+  type DirectRotationEdit,
   evaluateSceneStateAtTime,
   findEditableFrameAtTime,
   getGapSegments,
@@ -87,6 +90,7 @@ import {
   type PerformerClipboardPayload,
 } from './utils/cross-project-clipboard';
 import { showPerformersInAllFrames } from './utils/performer-visibility';
+import ModelAssetSidebar from './components/model-assets/ModelAssetSidebar';
 import ModelerWorkspace from './components/model-assets/ModelerWorkspace';
 import { calculateModelStageFitScale, createForwardFrameUpdates } from './utils/model-placement';
 import { generateModelAssetTopThumbnail } from './utils/model-thumbnail';
@@ -232,6 +236,7 @@ type PasteFormationUndoAction = {
 
 type RotatePerformerUndoAction = {
   type: 'rotate-performer';
+  directRotation?: DirectRotationEdit;
   frameId: string;
   performerId: string;
   before: number;
@@ -377,6 +382,7 @@ const App: React.FC = () => {
     performerId: string;
     before: PerformerDimensions;
   } | null>(null);
+  const [modelerState, setModelerState] = useState<{ asset?: ModelAssetManifest | null } | null>(null);
   const stageViewportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -409,7 +415,7 @@ const App: React.FC = () => {
     observer.observe(element);
 
     return () => observer.disconnect();
-  }, []);
+  }, [modelerState]);
 
   // 新增：3D 模式相关状态
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
@@ -420,13 +426,21 @@ const App: React.FC = () => {
   const [modelAssets, setModelAssets] = useState<Record<string, ProjectModelAsset>>({});
   const [modelFloorplanPreviewUrls, setModelFloorplanPreviewUrls] = useState<Record<string, string>>({});
   const modelFloorplanGenerationRef = useRef(new Map<string, Promise<string>>());
-  const [modelerState, setModelerState] = useState<{ asset?: ModelAssetManifest | null } | null>(null);
+  const [assetLibraryOpen, setAssetLibraryOpen] = useState(false);
+  const [recentAssetId, setRecentAssetId] = useState<string | null>(null);
+  const stageShortcutsEnabled = !modelerState && !assetLibraryOpen && !showExportModal && !showHelp && !showProductGuide;
   const [pendingModelPlacement, setPendingModelPlacement] = useState<{
     asset: ProjectModelAsset;
+    hint: string;
     width: number;
     height: number;
     depth: number;
   } | null>(null);
+  const placementRequest = useRef(0);
+  const cancelModelPlacement = useCallback(() => {
+    placementRequest.current += 1;
+    setPendingModelPlacement(null);
+  }, []);
   const [pendingStageBackground, setPendingStageBackground] = useState<PendingStageBackground | null>(null);
 
   const getOrCreateModelFloorplanPreview = useCallback((asset: ProjectModelAsset): Promise<string> => {
@@ -443,7 +457,9 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const candidates = Object.values(modelAssets).filter((asset) => asset.floorplanVersion !== 1);
+    const preview = pendingModelPlacement?.asset;
+    const assets = preview && !modelAssets[preview.id] ? [...Object.values(modelAssets), preview] : Object.values(modelAssets);
+    const candidates = assets.filter((asset) => asset.floorplanVersion !== 1);
     const candidateIds = new Set(candidates.map((asset) => asset.id));
     setModelFloorplanPreviewUrls((current) => Object.fromEntries(
       Object.entries(current).filter(([assetId]) => candidateIds.has(assetId)),
@@ -466,7 +482,7 @@ const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [getOrCreateModelFloorplanPreview, modelAssets]);
+  }, [getOrCreateModelFloorplanPreview, modelAssets, pendingModelPlacement]);
   
   // Project storage state
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -503,6 +519,10 @@ const App: React.FC = () => {
   useEffect(() => {
     setStageTransformMode('navigate');
   }, [activeProjectClipboardKey]);
+
+  useEffect(() => {
+    cancelModelPlacement();
+  }, [activeProjectClipboardKey, cancelModelPlacement]);
 
   // Playback State
   const [currentTime, setCurrentTime] = useState(0);
@@ -735,30 +755,28 @@ const App: React.FC = () => {
       setProjectMessages(['请先在桌面端创建或打开项目，再放置 3D 资产。']);
       return;
     }
+    const request = ++placementRequest.current;
     try {
       const snapshot = await window.electronAPI.modelAssets.materialize(
         currentProjectId,
         asset.id,
         asset.revision,
       );
+      if (request !== placementRequest.current) return;
       const fitScale = fitToStage
         ? calculateModelStageFitScale(stageConfig, snapshot.intrinsicSize)
         : 1;
-      setModelAssets((current) => ({ ...current, [snapshot.id]: snapshot }));
+      const oversized = snapshot.intrinsicSize.width > getTotalStageWidth(stageConfig) || snapshot.intrinsicSize.depth > stageConfig.depth;
+      setProjectMessages([]);
       setPendingModelPlacement({
         asset: snapshot,
+        hint: fitScale < 1 ? `等比适配 ${(fitScale * 100).toFixed(0)}%` : oversized ? '超出舞台，保持原尺寸' : '',
         width: snapshot.intrinsicSize.width * fitScale,
         height: snapshot.intrinsicSize.height * fitScale,
         depth: snapshot.intrinsicSize.depth * fitScale,
       });
-      setProjectMessages([
-        fitScale < 1
-          ? `“${snapshot.name}”已按舞台等比缩放至 ${(fitScale * 100).toFixed(0)}%，请在舞台点击放置。`
-          : snapshot.intrinsicSize.width > getTotalStageWidth(stageConfig) || snapshot.intrinsicSize.depth > stageConfig.depth
-            ? `“${snapshot.name}”超出舞台，仍将保持真实尺寸；可取消后选择“等比适配”。左键确认，Esc 或右键取消。`
-            : `正在放置“${snapshot.name}”：左键确认，Esc 或右键取消。`,
-      ]);
     } catch (error) {
+      if (request !== placementRequest.current) return;
       setProjectMessages([error instanceof Error ? error.message : '3D 资产放置准备失败']);
     }
   };
@@ -791,6 +809,7 @@ const App: React.FC = () => {
       position,
     );
     const previousSelectedIds = [...selectedPerformerIds];
+    setModelAssets(current => ({ ...current, [asset.id]: asset }));
     setPerformers((current) => [...current, performer]);
     setFrames((current) => current.map((frame) => frameUpdates[frame.id] ? {
       ...frame,
@@ -832,13 +851,14 @@ const App: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!pendingModelPlacement) return;
+    if (!stageShortcutsEnabled) return;
     const cancelPlacement = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPendingModelPlacement(null);
+      if (event.isComposing || event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+      if (event.key === 'Escape') cancelModelPlacement();
     };
     window.addEventListener('keydown', cancelPlacement);
     return () => window.removeEventListener('keydown', cancelPlacement);
-  }, [pendingModelPlacement]);
+  }, [cancelModelPlacement, stageShortcutsEnabled]);
 
   const deletePerformers = (performerIds: string[]) => {
     const targetIds = new Set(
@@ -1700,7 +1720,9 @@ const App: React.FC = () => {
 
   // Save on Ctrl/Cmd+S using the latest project snapshot.
   useEffect(() => {
+    if (!stageShortcutsEnabled) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void saveHandlerRef.current();
@@ -1709,7 +1731,7 @@ const App: React.FC = () => {
     
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [stageShortcutsEnabled]);
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -2318,18 +2340,26 @@ const App: React.FC = () => {
   }, [effectivelyLockedPerformerIds, frames, performers, pushUndoAction]);
 
   const handleRotationEnd = useCallback((performerId: string, rotation: number) => {
-    handleRotationChange(performerId, rotation);
     const pending = pendingRotationUndoRef.current;
     pendingRotationUndoRef.current = null;
-    if (!pending || pending.performerId !== performerId || Math.abs(pending.before - rotation) < 0.01) return;
+    if (!pending || pending.performerId !== performerId || !Number.isFinite(rotation)) return;
+    if (pending.frameId !== getRotationTargetFrameId() || effectivelyLockedPerformerIds.has(performerId)) return;
+    handleRotationChange(performerId, rotation);
+    if (Math.abs(pending.before - rotation) < 0.01) return;
+    const prop = viewMode === '3d' && performers.find(item => item.id === performerId && item.type === 'prop');
+    const directRotation = prop
+      ? planDirectRotation(frames, transitions, pending.frameId, prop, pending.before, rotation)
+      : undefined;
+    if (directRotation) setTransitions(previous => applyDirectRotation(previous, directRotation));
     pushUndoAction({
       type: 'rotate-performer',
+      directRotation,
       frameId: pending.frameId,
       performerId,
       before: pending.before,
       after: rotation,
     });
-  }, [handleRotationChange, pushUndoAction]);
+  }, [effectivelyLockedPerformerIds, frames, getRotationTargetFrameId, handleRotationChange, performers, pushUndoAction, transitions, viewMode]);
 
   const handleResizeStart = useCallback((performerId: string) => {
     if (effectivelyLockedPerformerIds.has(performerId)) return;
@@ -2709,6 +2739,8 @@ const App: React.FC = () => {
       }));
       setSelectedPerformerIds(last.performerIds);
     } else if (last.type === 'rotate-performer') {
+      const edit = last.directRotation;
+      if (edit) setTransitions(previous => applyDirectRotation(previous, edit, true));
       setFrames((prev) => prev.map((frame) => (
         frame.id === last.frameId
           ? { ...frame, rotations: { ...(frame.rotations ?? {}), [last.performerId]: last.before } }
@@ -2762,6 +2794,8 @@ const App: React.FC = () => {
       }));
       setSelectedPerformerIds(last.performerIds);
     } else if (last.type === 'rotate-performer') {
+      const edit = last.directRotation;
+      if (edit) setTransitions(previous => applyDirectRotation(previous, edit));
       setFrames((prev) => prev.map((frame) => (
         frame.id === last.frameId
           ? { ...frame, rotations: { ...(frame.rotations ?? {}), [last.performerId]: last.after } }
@@ -3372,10 +3406,13 @@ const App: React.FC = () => {
 
   // Separate effect for spacebar to ensure latest handlePlayPause closure is used
   useEffect(() => {
+    if (!stageShortcutsEnabled) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.isComposing || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input, textarea, select'))) return;
       if (e.key === 'Delete' || e.key === 'Backspace' || e.code === 'Delete' || e.code === 'Backspace') {
         e.preventDefault();
+        if (e.repeat) return;
         if (selectedPerformerIds.length > 0) {
           handleDeleteSelectedPerformers();
         } else if (currentFrameId) {
@@ -3384,13 +3421,13 @@ const App: React.FC = () => {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
         return;
       }
 
-      if (((e.ctrlKey || e.metaKey) && e.key === 'y') || ((e.ctrlKey || e.metaKey) && e.key === 'z' && e.shiftKey)) {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
         e.preventDefault();
         handleRedo();
         return;
@@ -3418,7 +3455,7 @@ const App: React.FC = () => {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        handlePlayPause();
+        if (!e.repeat) handlePlayPause();
       }
 
       // Help Modal
@@ -3433,6 +3470,7 @@ const App: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    stageShortcutsEnabled,
     selectedPerformerIds,
     appClipboard,
     copyPerformersToClipboard,
@@ -3613,6 +3651,14 @@ const App: React.FC = () => {
 
   const displayedPositions = currentSceneState.positions;
   const displayedRotations = currentSceneState.rotations;
+  // 转场中编辑的是目标队形。旋转环必须从目标角度起步，不能从插值后的预览角度起步。
+  const rotationFrame = viewMode === '3d' && stageTransformMode === 'rotate' && !isPlaying
+    ? frames.find(frame => frame.id === getRotationTargetFrameId()) : undefined;
+  const rotatingProp = rotationFrame && selectedPerformerIds.length === 1
+    ? performers.find(item => item.id === selectedPerformerIds[0] && item.type === 'prop') : undefined;
+  const stageRotations = rotatingProp && rotationFrame?.positions[rotatingProp.id]
+    ? { ...displayedRotations, [rotatingProp.id]: rotationFrame.rotations?.[rotatingProp.id] ?? rotatingProp.rotation ?? 0 }
+    : displayedRotations;
   const selectedTransitionLabel = selectedTransition
     ? `${frames.find((frame) => frame.id === selectedTransition.fromFrameId)?.name || '起点'} -> ${frames.find((frame) => frame.id === selectedTransition.toFrameId)?.name || '终点'}`
     : null;
@@ -3623,21 +3669,42 @@ const App: React.FC = () => {
     0,
   );
 
+  const openAssetLibrary = () => {
+    if (isPlaying) handlePlayPause();
+    cancelModelPlacement();
+    setAssetLibraryOpen(true);
+  };
+  const editingLabel = selectedTransitionLabel || frames.find(f => f.id === currentFrameId)?.name || '过渡/GAP';
+
   if (modelerState) {
     return (
       <ModelerWorkspace
         asset={modelerState.asset}
-        onClose={() => setModelerState(null)}
+        onClose={() => {
+          setModelerState(null);
+          setAssetLibraryOpen(true);
+        }}
         onSaved={(asset) => {
           setModelerState(null);
-          setProjectMessages([`“${asset.name}”已保存到 3D 资产库。`]);
+          setRecentAssetId(asset.id);
+          setAssetLibraryOpen(true);
         }}
       />
     );
   }
 
   return (
-    <div className={`min-h-[100dvh] h-[100dvh] w-screen flex flex-col safe-top safe-bottom ${theme === 'dark' ? 'bg-slate-950 text-slate-200' : 'bg-gray-50 text-gray-900'} overflow-hidden`}>
+    <div inert={assetLibraryOpen} className={`min-h-[100dvh] h-[100dvh] w-screen flex flex-col safe-top safe-bottom ${theme === 'dark' ? 'bg-slate-950 text-slate-200' : 'bg-gray-50 text-gray-900'} overflow-hidden`}>
+      <ModelAssetSidebar
+        isOpen={assetLibraryOpen}
+        recentAssetId={recentAssetId}
+        currentProjectId={currentProjectId}
+        stageWidth={getTotalStageWidth(stageConfig)}
+        stageDepth={stageConfig.depth}
+        onClose={() => { setAssetLibraryOpen(false); setRecentAssetId(null); }}
+        onPlaceAsset={handlePrepareModelPlacement}
+        onOpenModeler={asset => setModelerState({ asset })}
+      />
       {/* Help Modal */}
       <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />
       <PerformerEditorModal
@@ -3862,7 +3929,8 @@ const App: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            className={`compact-only touch-target -ml-2 items-center justify-center rounded-lg ${theme === 'dark' ? 'text-slate-300 hover:bg-slate-800' : 'text-gray-700 hover:bg-gray-100'}`}
+            title={sidebarCollapsed ? '打开侧栏' : '关闭侧栏'}
+            className={`flex touch-target -ml-2 items-center justify-center rounded-lg ${theme === 'dark' ? 'text-slate-300 hover:bg-slate-800' : 'text-gray-700 hover:bg-gray-100'}`}
             aria-label={sidebarCollapsed ? '打开侧栏' : '关闭侧栏'}
           >
             {sidebarCollapsed ? <PanelLeftOpen size={22} /> : <PanelLeftClose size={22} />}
@@ -3871,6 +3939,31 @@ const App: React.FC = () => {
             <img src="./icons/icon-192.png" alt="CosStage" className="w-6 h-6" />
             <h1 className={`text-base sm:text-lg font-bold ${theme === 'dark' ? 'text-white' : 'text-gray-900'}`}>CosStage</h1>
             <AppVersionBadge />
+          </div>
+          <div className="desktop-only ml-2 flex items-center gap-2 border-l border-slate-600/50 pl-3 text-xs">
+            <span className="max-w-36 truncate font-medium" title={editingLabel}>{editingLabel}</span>
+            {selectedPerformerIds.length > 0 && <span className="whitespace-nowrap text-blue-400">已选 {selectedPerformerIds.length}</span>}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="desktop-only flex items-center gap-1 text-xs">
+            <button type="button" onClick={handleUndo} disabled={!undoStack.length || isPlaying}
+              title="撤销 (Ctrl+Z)" aria-label="撤销" className="rounded-md p-2 hover:bg-blue-500/15 disabled:opacity-30"><Undo2 size={16} /></button>
+            <button type="button" onClick={handleRedo} disabled={!redoStack.length || isPlaying}
+              title="重做 (Ctrl+Y)" aria-label="重做" className="rounded-md p-2 hover:bg-blue-500/15 disabled:opacity-30"><Redo2 size={16} /></button>
+            <div className="mx-2 flex rounded-lg bg-slate-500/15 p-0.5" role="group" aria-label="舞台视图">
+              {(['2d', '3d'] as const).map(view => (
+                <button key={view} type="button" onClick={() => setViewMode(view)} aria-pressed={viewMode === view}
+                  title={`切换到 ${view.toUpperCase()} 视图`}
+                  className={`rounded-md px-3 py-1.5 ${viewMode === view ? 'bg-blue-600 text-white' : 'hover:bg-blue-500/15'}`}>
+                  {view.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            {window.electronAPI?.isElectron && <button type="button" onClick={openAssetLibrary}
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 hover:bg-blue-500/15" title="打开 3D 资产库">
+              <Boxes size={16} />3D 资产库
+            </button>}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -3905,15 +3998,10 @@ const App: React.FC = () => {
           </button>
           <button
             onClick={() => setViewMode(viewMode === '2d' ? '3d' : '2d')}
-            className={`touch-target flex items-center justify-center rounded-lg transition-colors ${viewMode === '3d'
-              ? 'bg-purple-600 text-white hover:bg-purple-500'
-              : theme === 'dark'
-                ? 'hover:bg-slate-800 text-slate-400 hover:text-purple-400'
-                : 'hover:bg-gray-100 text-gray-600 hover:text-purple-600'
-              }`}
+            className="compact-only touch-target items-center justify-center rounded-lg bg-blue-600 text-white"
             title={viewMode === '2d' ? '切换到 3D 视图' : '切换到 2D 视图'}
           >
-            {viewMode === '2d' ? '🎲' : '🔲'}
+            {viewMode === '2d' ? '3D' : '2D'}
           </button>
         </div>
       </div>
@@ -3992,8 +4080,8 @@ const App: React.FC = () => {
             onOpenNoteDrawer={handleOpenNoteDrawer}
             performerNotes={performerNotes}
             modelAssets={modelAssets}
-            onPlaceModelAsset={handlePrepareModelPlacement}
-            onOpenModeler={(asset) => setModelerState({ asset })}
+            assetLibraryOpen={assetLibraryOpen}
+            onOpenAssetLibrary={openAssetLibrary}
             onUpdateModelAssetVersion={handleUpdateModelAssetVersion}
           />)}
         {!sidebarCollapsed && !isCompactLayout && (
@@ -4033,38 +4121,21 @@ const App: React.FC = () => {
 
         <div className={`min-w-0 flex-1 flex flex-col relative ${theme === 'dark' ? 'bg-black' : 'bg-gray-100'}`}>
           <div ref={stageViewportRef} className="min-h-0 flex-1 flex flex-col relative">
-          {!isCompactLayout && (
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-              className={`desktop-only group absolute left-3 top-3 z-30 flex h-10 w-10 items-center justify-center rounded-lg border text-xs font-semibold shadow-lg transition-all ${
-                theme === 'dark'
-                  ? 'border-blue-500/50 bg-blue-500/15 text-blue-100 hover:border-blue-400 hover:bg-blue-500/25'
-                  : 'border-blue-300 bg-blue-50 text-blue-700 hover:border-blue-400 hover:bg-blue-100'
-              }`}
-              title={sidebarCollapsed ? '打开左侧栏' : '收起左侧栏'}
-              aria-label={sidebarCollapsed ? '打开左侧栏' : '收起左侧栏'}
-            >
-              {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-              <span
-                className={`pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium opacity-0 shadow-lg transition-opacity group-hover:opacity-100 ${
-                  theme === 'dark'
-                    ? 'border-slate-700 bg-slate-900 text-slate-100'
-                    : 'border-gray-200 bg-white text-gray-700'
-                }`}
-              >
-                {sidebarCollapsed ? '打开侧栏' : '收起侧栏'}
-              </span>
-            </button>
+          {isCompactLayout && (
+            <div className="stage-status pointer-events-none absolute left-4 top-4 z-10">
+              <div className="max-w-40 truncate rounded-lg border border-slate-700 bg-slate-900/90 text-white">
+                {editingLabel}{selectedPerformerIds.length > 0 && ` · 已选 ${selectedPerformerIds.length}`}
+              </div>
+            </div>
           )}
 
-          <div className={`stage-status absolute top-4 z-10 pointer-events-none ${isCompactLayout ? 'left-4' : 'left-16'}`}>
-            <div className={`backdrop-blur px-4 py-2 rounded-lg border text-sm shadow-xl ${theme === 'dark' ? 'bg-slate-900/90 border-slate-700 text-slate-400' : 'bg-white/90 border-gray-300 text-gray-700'}`}>
-              正在编辑：<span className="text-blue-400 font-bold ml-1">{selectedTransitionLabel || frames.find(f => f.id === currentFrameId)?.name || '过渡/GAP'}</span>
-              <div className={`text-[10px] mt-1 ${theme === 'dark' ? 'text-slate-500' : 'text-gray-500'}`}>{selectedPerformerIds.length} 人已选中</div>
+          {pendingModelPlacement && (
+            <div role="status" className="absolute left-1/2 top-3 z-30 flex max-w-[90%] -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-lg border border-blue-400/40 bg-slate-950/95 px-3 py-2 text-xs text-slate-200 shadow-lg">
+              <span className="truncate">点击放置 · {pendingModelPlacement.asset.name}</span>
+              {pendingModelPlacement.hint && <span className="text-amber-300">{pendingModelPlacement.hint}</span>}
+              <button type="button" className="shrink-0 text-blue-300 hover:text-white" title="右键或 Esc 取消放置" onClick={cancelModelPlacement}>取消 (Esc)</button>
             </div>
-          </div>
-
+          )}
           {viewMode === '2d' ? (
             <Stage
               performers={performers}
@@ -4100,14 +4171,14 @@ const App: React.FC = () => {
               onPerformerContextMenu={handleOpenPerformerEditor}
               placementPreview={pendingModelPlacement}
               onPlaceAsset={handlePlaceModelAsset}
-              onCancelPlacement={() => setPendingModelPlacement(null)}
+              onCancelPlacement={cancelModelPlacement}
             />
           ) : (
             <Stage3D
               performers={performers}
               modelAssets={modelAssets}
               positions={displayedPositions}
-              rotations={displayedRotations}
+              rotations={stageRotations}
               selectedIds={selectedPerformerIds}
               onSelect={setSelectedPerformerIds}
               hiddenGroupIds={activeHiddenGroupIds}
@@ -4130,7 +4201,7 @@ const App: React.FC = () => {
               transformMode={stageTransformMode}
               onTransformModeChange={setStageTransformMode}
               onSnapToGridChange={setSnapToGrid}
-              shortcutsEnabled={!modelerState}
+              shortcutsEnabled={stageShortcutsEnabled}
               onRotationStart={handleRotationStart}
               onRotationChange={handleRotationChange}
               onRotationEnd={handleRotationEnd}
@@ -4139,7 +4210,7 @@ const App: React.FC = () => {
               onOpenPerformerEditor={handleOpenPerformerEditor}
               placementPreview={pendingModelPlacement}
               onPlaceAsset={handlePlaceModelAsset}
-              onCancelPlacement={() => setPendingModelPlacement(null)}
+              onCancelPlacement={cancelModelPlacement}
             />
           )}
 
@@ -4274,10 +4345,11 @@ const App: React.FC = () => {
                           旋转模式
                           <select
                             value={selectedTransitionMotion.rotationMode || 'lerp'}
-                            onChange={(event) => updateSelectedTransitionMotion({ rotationMode: event.target.value as 'fixed' | 'lerp' })}
+                            onChange={(event) => updateSelectedTransitionMotion({ rotationMode: event.target.value as ObjectMotion['rotationMode'] })}
                             className="mt-1 h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100 outline-none focus:border-blue-500"
                           >
-                            <option value="lerp">旋转插值</option>
+                            <option value="lerp">最短路径</option>
+                            <option value="direct">按实际角度</option>
                             <option value="fixed">固定朝向</option>
                           </select>
                         </label>

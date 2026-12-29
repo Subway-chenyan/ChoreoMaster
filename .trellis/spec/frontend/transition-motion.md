@@ -28,7 +28,8 @@ interface Frame {
 - `Frame.rotations[id]` is the held angle for that formation.
 - Missing frame rotation falls back to `Performer.rotation`, then `0`.
 - Transition rotation interpolates from source-frame angle to target-frame angle unless `ObjectMotion` explicitly overrides it.
-- Rotation interpolation treats degrees as a circular value and always follows the shortest angular distance. A `350° -> 10°` transition passes through `360°`, not `180°`.
+- Default interpolation and explicit `lerp` use the shortest angular distance. A `350° -> 10°` transition passes through `360°`.
+- `rotationMode: 'direct'` interpolates signed, unwrapped degrees. A `0° -> 450°` transition passes through `225°`. The desktop 3D editor can add this mode on the incoming transition for a newly authored long rotation. Preserve explicit modes, angle overrides and other motion settings. Undo/redo includes the mode change in the same action.
 - When the angular distance is exactly `180°`, preserve the sign of the authored delta: `0° -> 180°` uses `+180°`, while `0° -> -180°` uses `-180°`.
 - `center` positions describe geometry centers.
 - `left | right` positions describe local hinge points.
@@ -74,7 +75,9 @@ This ignores frame rotation, treats a hinge anchor as a center, and makes wrappe
 
 ```typescript
 const heldRotation = frame.rotations?.[id] ?? performer.rotation ?? 0;
-const transitionRotation = interpolateRotationShortest(startRotation, endRotation, progress);
+const transitionRotation = motion?.rotationMode === 'direct'
+  ? startRotation + (endRotation - startRotation) * progress
+  : interpolateRotationShortest(startRotation, endRotation, progress);
 const center = getPropCenterFromAnchor(frame.positions[id], transitionRotation, performer, stageConfig);
 mesh.position.copy(mapTo3D(center));
 ```

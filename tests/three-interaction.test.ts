@@ -1,15 +1,45 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  advanceDialRotation,
   canStartThreeObjectDrag,
+  dialPointerDegrees,
   isMatchingCapturedPointer,
   resolveThreeHeightFromPointerDrag,
   resolveThreeInteractionPolicy,
+  snapDialRotation,
 } from '../utils/three-interaction.ts';
 import {
   getPropAnchorFromCenter,
   getPropCenterFromAnchor,
 } from '../utils/prop-pivot.ts';
+
+test('旋转环跨越 ±180° 时允许连续多圈并保留反转方向', () => {
+  assert.equal(advanceDialRotation(179, 179, -178), 182);
+  assert.equal(advanceDialRotation(-179, -179, 178), -182);
+  assert.equal(advanceDialRotation(720, 0, 180), 900);
+  assert.equal(advanceDialRotation(0, 0, -180), -180);
+  let raw = 270;
+  let previous: number | null = 0;
+  for (let degrees = 1; degrees <= 810; degrees++) {
+    const radians = degrees * Math.PI / 180;
+    const current = dialPointerDegrees(66 * Math.cos(radians), 66 * Math.sin(radians));
+    assert.notEqual(current, null);
+    raw = advanceDialRotation(raw, previous, current);
+    previous = current;
+  }
+  assert.equal(snapDialRotation(raw, true), 1080);
+  assert.equal(snapDialRotation(-453, true), -455);
+  assert.equal(snapDialRotation(271.21, false), 271.2);
+});
+
+test('穿过圆心时中断角度采样，离开圆心后重新跟随', () => {
+  const center = dialPointerDegrees(2, 3);
+  assert.equal(center, null);
+  assert.equal(advanceDialRotation(-450, 179, center), -450);
+  assert.equal(advanceDialRotation(-450, center, 0), -450);
+  assert.equal(advanceDialRotation(-450, 0, 10), -440);
+});
 
 test('3D preview is safe by default and keeps camera navigation enabled', () => {
   assert.deepEqual(resolveThreeInteractionPolicy({

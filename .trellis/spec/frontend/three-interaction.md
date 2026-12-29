@@ -114,8 +114,9 @@ return {
 ### Transform modes and commit boundaries
 
 - `navigate` is the default and shows no object control axis.
-- `translate` keeps plane drag available for actors and unselected objects. A single selected, unlocked prop uses `TransformControls` with world X/Z axes and no Y translation.
-- `rotate` exposes only the local Y ring and writes degrees through the existing frame rotation callbacks.
+- `translate` keeps plane drag available for actors and props, including a selected prop. Only the nearest interactive hit may start a drag, even when it is locked. Plane dragging uses the captured pointer's move events with a 3 px threshold. A stationary press cannot snap a model.
+- A single selected, unlocked prop also exposes world X/Z axes. Bind `TransformControls` to the canvas and stop the accepted native pointerdown there before it reaches the outer R3F picker. Release capture and dispose listeners on interruption. Suppress trailing selection of objects as well as the background.
+- `rotate` exposes a screen-space dial at the stored pivot. Accumulate signed pointer deltas across the ±180° seam, discard samples near the center, and snap only the output. Never derive the stored yaw from Euler Y or reduce it modulo 360. Precise input accepts signed degrees and multiple turns. Escape discards the draft.
 - `scale` exposes local X/Y/Z handles and writes positive dimensions no smaller than `0.05m`. `modelAspectLocked !== false` makes all three axes use the same ratio.
 - Translation snap uses the current meter grid, rotation snap uses 5 degrees, and scale snap uses 0.1.
 - Live control changes may update scene state continuously, but gesture start/end callbacks own undo boundaries: one move, rotation, or resize action at most per gesture.
@@ -250,3 +251,13 @@ onTransformingChange={(transforming) => {
   if (!suppressSceneClickRef.current) onSelect('');
 }} />
 ```
+
+### Desktop modeler and asset placement
+
+- Entering the asset library or the modeler suspends stage shortcuts, including document save and clipboard actions. Text fields retain native editing and IME composition. A modal owns Escape before the workspace.
+- In the modeler, a primary pointer release with at most four pixels of travel may select geometry. A transform or camera drag consumes the gesture. Keep the initial pointer ID and finish transforms once on release, cancellation, lost capture or window blur.
+- Treat model recipes as immutable. An input focus session or a gizmo drag records one snapshot, including the selected part. The inspector displays degrees, while stored rotations and the runtime use radians.
+- Parent changes must prevent cycles. Compare the decomposed local transform with the original matrix before committing. A non-representable shear must leave the recipe intact.
+- Stage placement previews are transient. Materialization may prepare files, but only a confirmed stage click adds a snapshot to the project document. Discard late results after cancellation or project switches.
+- Run the desktop regressions and modeler unit tests with `npm run test:desktop`. After building the main process and renderer, run `node --test tests/modeler-ui.test.mjs` with Playwright Chromium to verify the save, cancel, place and reload sequence.
+- Run `node --test tests/stage-3d-ui.test.mjs` to verify occlusion, axis and body drags, stationary clicks, rotation in both directions, undo/redo, persistence and locked props.

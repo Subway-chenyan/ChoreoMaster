@@ -219,7 +219,7 @@ const frameUpdateSchema = z.object({
 const objectMotionSchema = z.object({
   pathType: z.enum(['linear', 'bezier']).optional().describe('路径类型，缺省 linear'),
   controlPoints: z.array(positionSchema).max(2).optional().describe('贝塞尔控制点（最多 2 个，百分比坐标），pathType=bezier 时使用'),
-  rotationMode: z.enum(['fixed', 'lerp']).optional().describe('旋转模式：fixed 保持起始朝向，lerp 插值'),
+  rotationMode: z.enum(['fixed', 'lerp', 'direct']).optional().describe('fixed 固定朝向，lerp 最短路径，direct 按实际角度保留方向与圈数'),
   startRotation: z.number().optional().describe('起始朝向（度）'),
   endRotation: z.number().optional().describe('结束朝向（度）'),
 });

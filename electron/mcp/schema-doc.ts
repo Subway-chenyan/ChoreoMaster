@@ -46,7 +46,7 @@ export const CHOREO_SCHEMA_DOC = `# CosStage 项目数据结构说明
 { id, fromFrameId, toFrameId, duration?(ms),
   objectMotions: { [实体id]: { pathType?: 'linear'|'bezier',
     controlPoints?: [{x,y,z?}](最多2个，百分比坐标),
-    rotationMode?: 'fixed'|'lerp', startRotation?, endRotation? } } }
+    rotationMode?: 'fixed'|'lerp'|'direct', startRotation?, endRotation? } } }
 - 未配置 objectMotions 的实体默认直线线性移动
 
 ## StageConfig

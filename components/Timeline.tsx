@@ -807,10 +807,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                                     旋转模式
                                     <select
                                         value={selectedMotion.rotationMode || 'lerp'}
-                                        onChange={(event) => updateSelectedMotion({ rotationMode: event.target.value as 'fixed' | 'lerp' })}
+                                        onChange={(event) => updateSelectedMotion({ rotationMode: event.target.value as ObjectMotion['rotationMode'] })}
                                         className="mt-1 h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100 outline-none focus:border-blue-500"
                                     >
-                                        <option value="lerp">旋转插值</option>
+                                        <option value="lerp">最短路径</option>
+                                        <option value="direct">按实际角度</option>
                                         <option value="fixed">固定朝向</option>
                                     </select>
                                 </label>

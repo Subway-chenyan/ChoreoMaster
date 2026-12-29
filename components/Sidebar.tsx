@@ -1,12 +1,11 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Performer, Frame, PerformerShape, PerformerGroup, PerformerType, AIChoreoPlan, ModelAssetManifest, ModelAssetSummary, ProjectModelAsset, ProjectTemplateData } from '../types';
+import { Performer, Frame, PerformerShape, PerformerGroup, PerformerType, AIChoreoPlan, ProjectModelAsset, ProjectTemplateData } from '../types';
 import { Plus, Users, Trash2, Download, Grid, Music, Sparkles, Wand2, Film, Copy, Search, Settings, Scaling, Upload, FilePlus, Circle, Square, Triangle, UserCheck, UserX, Eye, EyeOff, FolderPlus, Folder, FolderOpen, ChevronRight, ChevronDown, MoreVertical, Palette, Edit2, Box, Library, Save, StickyNote, Lock, Unlock } from 'lucide-react';
 import { PRESET_SHAPES, DEFAULT_COLORS } from '../constants';
 import { StageConfig } from '../types';
 import { ProjectBrowser } from './ProjectBrowser';
-import ModelAssetSidebar from './model-assets/ModelAssetSidebar';
 import PropEditorModal from './PropEditorModal';
 import PerformerEditorModal from './PerformerEditorModal';
 import { McpSettingsPanel } from './McpSettingsPanel';
@@ -94,12 +93,21 @@ interface SidebarProps {
     performerNotes?: import('../types').PerformerNote[];
     onOpenNoteDrawer?: (performerId: string) => void;
     modelAssets?: Record<string, ProjectModelAsset>;
-    onPlaceModelAsset?: (asset: ModelAssetSummary, fitToStage: boolean) => void;
-    onOpenModeler?: (asset?: ModelAssetManifest | null) => void;
+    assetLibraryOpen: boolean;
+    onOpenAssetLibrary: () => void;
     onUpdateModelAssetVersion?: (performerId: string) => void;
 }
 
 type Tab = 'library' | 'project' | 'formations' | 'performers' | 'props' | 'presets';
+
+const sidebarTabs = [
+    { id: 'library', title: '项目库', label: '项目', icon: Library },
+    { id: 'project', title: '项目设置', label: '设置', icon: Settings },
+    { id: 'formations', title: '队形列表', label: '队形', icon: Film },
+    { id: 'performers', title: '演员管理', label: '演员', icon: Users },
+    { id: 'props', title: '道具管理', label: '道具', icon: Box },
+    { id: 'presets', title: 'AI预设', label: '预设', icon: Grid },
+] as const;
 
 // Storage Settings Component
 const StorageSettings: React.FC = () => {
@@ -255,11 +263,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     performerNotes = [],
     onOpenNoteDrawer,
     modelAssets = {},
-    onPlaceModelAsset,
-    onOpenModeler,
+    assetLibraryOpen,
+    onOpenAssetLibrary,
     onUpdateModelAssetVersion,
 }) => {
-    const [activeTab, setActiveTab] = useState<Tab>('library');
+    const [activeTab, setActiveTab] = useState<Tab>(assetLibraryOpen ? 'props' : 'library');
     const [editingFrameId, setEditingFrameId] = useState<string | null>(null);
     const [editingFrameName, setEditingFrameName] = useState<string>('');
     const [editingPerformerId, setEditingPerformerId] = useState<string | null>(null);
@@ -280,7 +288,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // Group State
     const [showAddForm, setShowAddForm] = useState(false);
     const [showNewGroupForm, setShowNewGroupForm] = useState(false);
-    const [assetLibraryOpen, setAssetLibraryOpen] = useState(false);
     const [propEditorState, setPropEditorState] = useState<{
         mode: 'create' | 'edit';
         performerId?: string;
@@ -696,27 +703,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     return (
         <div style={isCompactLayout ? undefined : { width: widthPx, minWidth: widthPx, maxWidth: widthPx }} className="app-sidebar min-h-0 overflow-hidden bg-slate-900 border-r border-slate-800 flex flex-col shadow-xl z-20 flex-shrink-0">
-            {/* Top Tabs */}
-            <div className="flex items-center bg-slate-950 border-b border-slate-800 px-1 pt-1">
-                <button onClick={() => setActiveTab('library')} className={`flex-1 min-h-12 py-3 flex justify-center ${activeTab === 'library' ? 'text-blue-400 border-b-2 border-blue-400 bg-slate-900' : 'text-slate-500 hover:text-slate-300'}`} title="项目库">
-                    <Library size={18} />
-                </button>
-                <button onClick={() => setActiveTab('project')} className={`flex-1 min-h-12 py-3 flex justify-center ${activeTab === 'project' ? 'text-blue-400 border-b-2 border-blue-400 bg-slate-900' : 'text-slate-500 hover:text-slate-300'}`} title="项目设置">
-                    <Settings size={18} />
-                </button>
-                <button onClick={() => setActiveTab('formations')} className={`flex-1 min-h-12 py-3 flex justify-center ${activeTab === 'formations' ? 'text-blue-400 border-b-2 border-blue-400 bg-slate-900' : 'text-slate-500 hover:text-slate-300'}`} title="队形列表">
-                    <Film size={18} />
-                </button>
-                <button onClick={() => setActiveTab('performers')} className={`flex-1 min-h-12 py-3 flex justify-center ${activeTab === 'performers' ? 'text-blue-400 border-b-2 border-blue-400 bg-slate-900' : 'text-slate-500 hover:text-slate-300'}`} title="演员管理">
-                    <Users size={18} />
-                </button>
-                <button onClick={() => setActiveTab('props')} className={`flex-1 min-h-12 py-3 flex justify-center ${activeTab === 'props' ? 'text-blue-400 border-b-2 border-blue-400 bg-slate-900' : 'text-slate-500 hover:text-slate-300'}`} title="道具管理">
-                    <Box size={18} />
-                </button>
-                <button onClick={() => setActiveTab('presets')} className={`flex-1 min-h-12 py-3 flex justify-center ${activeTab === 'presets' ? 'text-blue-400 border-b-2 border-blue-400 bg-slate-900' : 'text-slate-500 hover:text-slate-300'}`} title="AI预设">
-                    <Grid size={18} />
-                </button>
-            </div>
+            <nav aria-label="编辑面板" className="flex border-b border-slate-800 bg-slate-950 px-1">
+                {sidebarTabs.map(({ id, title, label, icon: Icon }) => (
+                    <button key={id} type="button" title={title} aria-label={title} aria-pressed={activeTab === id}
+                        onClick={() => setActiveTab(id)}
+                        className={`flex min-h-12 flex-1 flex-col items-center justify-center gap-0.5 border-b-2 transition-colors ${
+                            activeTab === id ? 'border-blue-400 bg-slate-900 text-blue-300' : 'border-transparent text-slate-400 hover:bg-slate-900 hover:text-white'
+                        }`}>
+                        <Icon size={16} />
+                        <span className="text-[11px] leading-4">{label}</span>
+                    </button>
+                ))}
+            </nav>
 
             <div className={`flex-1 min-h-0 overflow-x-hidden custom-scrollbar bg-slate-900 ${
                 activeTab === 'performers' || activeTab === 'props'
@@ -1173,7 +1171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {activeTab === 'props' && (
                             <button
                                 type="button"
-                                onClick={() => setAssetLibraryOpen(true)}
+                                onClick={onOpenAssetLibrary}
                                 className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/15 px-3 py-2.5 text-sm font-medium text-blue-200 transition-colors hover:bg-blue-600/25 hover:text-white"
                             >
                                 <Library size={15} /> 打开 3D 资产库
@@ -1448,16 +1446,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                     </div>
                 )}
-
-                <ModelAssetSidebar
-                    isOpen={assetLibraryOpen}
-                    currentProjectId={currentProjectId}
-                    stageWidth={(stageConfig?.width ?? 20) + 2 * (stageConfig?.wingWidth ?? 0)}
-                    stageDepth={stageConfig?.depth ?? 11.25}
-                    onClose={() => setAssetLibraryOpen(false)}
-                    onPlaceAsset={(asset, fitToStage) => onPlaceModelAsset?.(asset, fitToStage)}
-                    onOpenModeler={(asset) => onOpenModeler?.(asset)}
-                />
 
                 <PropEditorModal
                     isOpen={propEditorState !== null}

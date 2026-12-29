@@ -22,7 +22,7 @@ type CachedModel = {
 
 const sourceCache = new Map<string, CachedModel>();
 
-function createGeometry(part: ModelPart): THREE.BufferGeometry {
+export function createPartGeometry(part: ModelPart): THREE.BufferGeometry {
   const geometry = part.geometry;
   if (geometry.kind === 'box') {
     return new THREE.BoxGeometry(geometry.width, geometry.height, geometry.depth);
@@ -48,34 +48,38 @@ function createGeometry(part: ModelPart): THREE.BufferGeometry {
   return extruded;
 }
 
-function loadTexture(file: ModelAssetFile | undefined): THREE.Texture | null {
+function loadTexture(file: ModelAssetFile | undefined, onLoad?: () => void): THREE.Texture | null {
   if (!file?.runtimeUrl) return null;
-  const texture = new THREE.TextureLoader().load(file.runtimeUrl);
+  const texture = new THREE.TextureLoader().load(file.runtimeUrl, onLoad);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   return texture;
 }
 
-export function createParametricModel(recipe: ParametricModelRecipe): THREE.Group {
+export function applyPartPose(group: THREE.Object3D, part: ModelPart): void {
+  group.name = part.name;
+  group.position.copy(part.position);
+  group.rotation.set(part.rotation.x, part.rotation.y, part.rotation.z);
+  group.scale.copy(part.scale);
+}
+
+export function createParametricModel(recipe: ParametricModelRecipe, onTextureLoad?: () => void): THREE.Group {
   const root = new THREE.Group();
   root.name = 'CosStageParametricModel';
   const groups = new Map<string, THREE.Group>();
   recipe.parts.forEach((part) => {
     const partGroup = new THREE.Group();
-    partGroup.name = part.name;
     partGroup.userData.modelPartId = part.id;
-    partGroup.position.set(part.position.x, part.position.y, part.position.z);
-    partGroup.rotation.set(part.rotation.x, part.rotation.y, part.rotation.z);
-    partGroup.scale.set(part.scale.x, part.scale.y, part.scale.z);
-    const texture = loadTexture(part.material.baseColorTexture);
+    applyPartPose(partGroup, part);
+    const texture = loadTexture(part.material.baseColorTexture, onTextureLoad);
     const material = new THREE.MeshStandardMaterial({
       color: texture ? '#ffffff' : part.material.color,
       map: texture,
       roughness: 0.72,
       metalness: 0.08,
     });
-    const mesh = new THREE.Mesh(createGeometry(part), material);
+    const mesh = new THREE.Mesh(createPartGeometry(part), material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     partGroup.add(mesh);

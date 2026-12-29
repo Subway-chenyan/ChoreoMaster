@@ -12,6 +12,41 @@ const STAGE_SHORTCUT_MODES: Partial<Record<string, StageTransformMode>> = {
   r: 'scale',
 };
 
+function RotationField({ value, commit }: { value: number; commit: (angle: number) => void }) {
+  const [draft, setDraft] = React.useState<string | null>(null);
+  const cancelled = React.useRef(false);
+  const stepClass = 'h-7 rounded-md bg-slate-800 px-2 hover:bg-slate-700';
+  return (
+    <div className="flex items-center justify-center gap-2 pt-1.5 text-xs text-slate-300">
+      <span className="text-[11px] text-slate-400">拖动圆环可连续旋转</span>
+      <button type="button" className={stepClass} onClick={() => commit(value - 90)}>−90°</button>
+      <label className="flex items-center rounded-md border border-slate-600 bg-slate-950 pr-2 focus-within:border-teal-400">
+        <input
+          type="number" step="any" aria-label="道具旋转角度" value={draft ?? Number(value.toFixed(2))}
+          className="h-7 w-24 bg-transparent px-2 text-right font-mono text-teal-200 outline-none"
+          onFocus={event => {
+            cancelled.current = false;
+            event.currentTarget.select();
+          }}
+          onChange={event => setDraft(event.currentTarget.value)}
+          onKeyDown={event => {
+            event.stopPropagation();
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape') cancelled.current = true;
+            if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur();
+          }}
+          onBlur={event => {
+            const next = event.currentTarget.valueAsNumber;
+            if (!cancelled.current && draft !== null && Number.isFinite(next) && next !== value) commit(next);
+            setDraft(null);
+          }}
+        />°
+      </label>
+      <button type="button" className={stepClass} onClick={() => commit(value + 90)}>+90°</button>
+    </div>
+  );
+}
+
 // 只在手机舞台横竖屏切换时重新取景，保留手动拖拽、缩放和选中后的镜头。
 function FitStageCamera({ width, depth }: { width: number; depth: number }) {
   const camera = useThree(state => state.camera);
@@ -116,11 +151,16 @@ const Stage3D: React.FC<Stage3DProps> = ({
   const selectedIsLocked = selectedPerformer
     ? lockedPerformerIds.includes(selectedPerformer.id)
     : false;
-  const editingDisabled = readonly || Boolean(placementPreview);
+  const editingDisabled = readonly || isPlaying || Boolean(placementPreview);
+  const rotatingProp = transformMode === 'rotate' && !editingDisabled && !selectedIsLocked
+    && selectedPerformer?.type === 'prop' && positions[selectedPerformer.id]
+    && !(selectedPerformer.groupId && hiddenGroupIds?.includes(selectedPerformer.groupId))
+    ? selectedPerformer : undefined;
 
   useEffect(() => {
     if (!shortcutsEnabled || !onTransformModeChange) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[aria-modal="true"]')) return;
       const target = event.target;
       if (target instanceof HTMLElement) {
         const tagName = target.tagName.toLowerCase();
@@ -141,7 +181,7 @@ const Stage3D: React.FC<Stage3DProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [editingDisabled, onSnapToGridChange, onTransformModeChange, shortcutsEnabled, snapToGrid]);
 
-  const transformHint = readonly
+  const transformHint = readonly || isPlaying
     ? '播放中：3D 编辑已锁定'
     : selectedIds.length > 1
       ? '请只选择一个道具进行变换'
@@ -151,7 +191,7 @@ const Stage3D: React.FC<Stage3DProps> = ({
           ? `${selectedPerformer.name} 已锁定`
           : selectedPerformer.type !== 'prop'
             ? '演员可在“位移”模式直接拖动'
-            : `${selectedPerformer.name} · ${transformMode === 'navigate' ? '观察视角' : transformMode === 'translate' ? '拖动控制轴移动' : transformMode === 'rotate' ? '拖动圆环旋转' : '拖动方块缩放'}`;
+            : `${selectedPerformer.name} · ${transformMode === 'navigate' ? '观察视角' : transformMode === 'translate' ? '拖动模型或控制轴移动' : transformMode === 'rotate' ? '拖动圆环旋转' : '拖动方块缩放'}`;
 
   return (
     <div
@@ -188,7 +228,7 @@ const Stage3D: React.FC<Stage3DProps> = ({
           onPositionChange={onPositionChange}
           onDragStart={onDragStart}
           onDragEnd={onDragEnd}
-          readonly={readonly}
+          readonly={readonly || isPlaying}
           dragEnabled={dragEnabled}
           transformMode={transformMode}
           onRotationStart={onRotationStart}
@@ -215,9 +255,20 @@ const Stage3D: React.FC<Stage3DProps> = ({
             onSnapChange={onSnapToGridChange}
             editingDisabled={editingDisabled}
           />
-          <div className="px-2 pb-1 pt-1.5 text-center text-[10px] text-slate-400">
-            {transformHint}
-          </div>
+          {rotatingProp && onRotationEnd ? (
+            <RotationField
+              key={rotatingProp.id}
+              value={rotations[rotatingProp.id] ?? rotatingProp.rotation ?? 0}
+              commit={angle => {
+                onRotationStart?.(rotatingProp.id);
+                onRotationEnd(rotatingProp.id, angle);
+              }}
+            />
+          ) : (
+            <div className="px-2 pb-1 pt-1.5 text-center text-[10px] text-slate-400">
+              {transformHint}
+            </div>
+          )}
         </div>
       )}
     </div>

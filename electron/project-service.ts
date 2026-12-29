@@ -407,7 +407,11 @@ export async function saveManagedProject(
   const projectDir = resolveManagedProjectPath(storagePath, projectId);
   const projectPath = path.join(projectDir, PROJECT_FILE_NAME);
   const existing = parseProjectDocument(JSON.parse(await fs.readFile(projectPath, 'utf8')) as unknown, projectData.name);
-  const normalizedInput = parseProjectDocument(projectData, projectData.name || existing.name);
+  // 普通保存传空名称，保留磁盘上的项目名，避免解析器填入默认标题。
+  const normalizedInput = parseProjectDocument({
+    ...projectData,
+    name: typeof projectData.name === 'string' && projectData.name.trim() ? projectData.name : existing.name,
+  }, existing.name);
   if (hasRecoverableContent(existing)) {
     await createRecoverySnapshot(storagePath, projectId, existing);
   }
@@ -416,7 +420,6 @@ export async function saveManagedProject(
   const document: ProjectDocument = {
     ...normalizedInput,
     version: PROJECT_SCHEMA_VERSION,
-    name: normalizedInput.name ? sanitizeName(normalizedInput.name) : existing.name,
     createdAt: existing.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     performers,

@@ -82,7 +82,7 @@ export function PropEditorModal({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[100010] overflow-y-auto bg-black/65 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" aria-label="道具属性" className="fixed inset-0 z-[100010] overflow-y-auto bg-black/65 backdrop-blur-sm">
       <div className="flex min-h-full items-start justify-center p-4 sm:p-6">
         <div className="w-full max-w-3xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
           <div className="flex items-center justify-between border-b border-slate-700 bg-slate-800/60 px-5 py-4">

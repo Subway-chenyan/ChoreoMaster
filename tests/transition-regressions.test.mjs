@@ -233,6 +233,39 @@ test('uses the shortest rotation path for default and configured transition moti
   );
 });
 
+test('3D 编辑保留长弧和多圈，撤销只恢复本次编辑的转场旋转', async () => {
+  const { planDirectRotation, applyDirectRotation, evaluateSceneStateAtTime } = await importTypeScriptModule('../utils/transitions.ts');
+  const door = { id: 'door', type: 'prop' };
+  const positions = { door: { x: 10, y: 20 } };
+  const frames = [
+    { id: 'a', startTime: 0, duration: 1000, positions, rotations: { door: 0 } },
+    { id: 'b', startTime: 3000, duration: 1000, positions, rotations: { door: 270 } },
+  ];
+  const midpoint = transitions => evaluateSceneStateAtTime(2000, frames, [door], transitions).rotations.door;
+  const plan = (transitions, before, after) => planDirectRotation(frames, transitions, 'b', door, before, after);
+  assert.equal(midpoint([]), -45);
+  assert.equal(plan([], 0, 180), undefined);
+  assert.equal(plan([], 350, 351), undefined);
+  assert.ok(plan([], 350, 360));
+  const edit = plan([], 0, 270);
+  const direct = applyDirectRotation([], edit);
+  assert.equal(midpoint(direct), 135);
+  for (const angle of [-270, 450, -720, 1080]) {
+    frames[1].rotations.door = angle;
+    assert.equal(midpoint(direct), angle / 2);
+  }
+  assert.deepEqual(applyDirectRotation(direct, edit, true), []);
+  const segment = { ...direct[0], id: 'custom', duration: 1500,
+    objectMotions: { door: { pathType: 'bezier' }, other: { rotationMode: 'fixed' } } };
+  const update = plan([segment], 0, -450);
+  const edited = applyDirectRotation([segment], update);
+  assert.equal(edited[0].objectMotions.door.rotationMode, 'direct');
+  assert.deepEqual(applyDirectRotation(edited, update, true), [segment]);
+  for (const rotationMode of ['fixed', 'lerp', 'direct']) {
+    assert.equal(plan([{ ...segment, objectMotions: { door: { rotationMode } } }], 0, 270), undefined);
+  }
+});
+
 test('converts between center and hinge anchors without moving prop geometry', async () => {
   const {
     getPropCenterFromAnchor,

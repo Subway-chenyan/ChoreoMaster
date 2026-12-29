@@ -155,6 +155,7 @@ const Scene3D: React.FC<Scene3DProps> = ({
       <directionalLight position={[10, 20, 10]} intensity={0.8} castShadow />
       <OrbitControls
         makeDefault
+        enabled={!isObjectTransforming}
         minPolarAngle={0}
         maxPolarAngle={Math.PI / 2}
         maxDistance={80}
@@ -180,11 +181,13 @@ const Scene3D: React.FC<Scene3DProps> = ({
           position: pos,
           rotationDeg: rotations[p.id] ?? p.rotation ?? 0,
           isSelected: selectedIds.includes(p.id),
-          onSelect,
+          onSelect: (id: string) => {
+            if (!suppressSceneClickRef.current) onSelect(id);
+          },
           stageConfig,
           showLabels,
           showDirectionArrows,
-          dragEnabled: interactionPolicy.canDragObjects && !isLocked && !hasTransformControls,
+          dragEnabled: interactionPolicy.canDragObjects && !isLocked && !isObjectTransforming && !placementPreview,
           onDragStart: () => handleDragStart(p.id),
           onDragEnd: (position?: Position) => handleDragEnd(p.id, position),
           onPositionChange: interactionPolicy.canDragObjects && !isLocked
@@ -198,7 +201,7 @@ const Scene3D: React.FC<Scene3DProps> = ({
               {...commonProps}
               modelAsset={p.modelAssetId ? modelAssets[p.modelAssetId] : undefined}
               platformLift={platformOccupancy.entityLiftById[p.id] ?? 0}
-              immediateTransform={hasTransformControls && isObjectTransforming}
+              immediateTransform={isPlaying || (hasTransformControls && (isObjectTransforming || transformMode === 'rotate'))}
             />
           );
         }
@@ -213,6 +216,7 @@ const Scene3D: React.FC<Scene3DProps> = ({
       })}
       {canTransformSelectedProp && selectedTransformProp && selectedTransformPosition && transformMode !== 'navigate' && (
         <StageTransformControls
+          key={selectedTransformProp.id}
           performer={selectedTransformProp}
           position={selectedTransformPosition}
           rotationDeg={rotations[selectedTransformProp.id] ?? selectedTransformProp.rotation ?? 0}

@@ -170,14 +170,21 @@ test('timeline height is the total panel height', async () => {
   assert.match(source, /ctx\.fillRect\(0, 0, (totalWidth|renderWidth), trackHeight\)/);
 });
 
-test('3D labels stay below application overlays', async () => {
-  const [performer, prop] = await Promise.all([
+test('3D 标签不截获鼠标，且位于旋转环和舞台工具栏下方', async () => {
+  const [performer, prop, dial, stage] = await Promise.all([
     read('3d_components/Performer3D.tsx'),
     read('3d_components/Prop3D.tsx'),
+    read('3d_components/StageRotationDial.tsx'),
+    read('components/Stage3D.tsx'),
   ]);
 
-  assert.match(performer, /zIndexRange=\{\[40, 0\]\}/);
-  assert.match(prop, /zIndexRange=\{\[40, 0\]\}/);
+  for (const source of [performer, prop]) {
+    assert.match(source, /<Html[^>]*zIndexRange=\{\[10, 0\]\}[^>]*pointerEvents: 'none'/);
+    assert.match(source, /if \(!isFrontStageHit\(event\)\) return/);
+    assert.match(source, /onPointerMove=\{handlePlanePointerMove\}/);
+  }
+  assert.match(dial, /zIndexRange=\{\[16, 15\]\}/);
+  assert.match(stage, /z-20[\s\S]{0,500}<TransformModeToolbar/);
 });
 
 test('desktop export streams encoded chunks to disk and bounds recording waits', async () => {
@@ -452,7 +459,7 @@ test('prop management reuses grouped lists and moves detailed editing into dialo
   ]);
 
   assert.match(sidebar, /\['performers', 'props'\]/);
-  assert.match(sidebar, /setAssetLibraryOpen\(true\)/);
+  assert.match(sidebar, /onClick=\{onOpenAssetLibrary\}/);
   assert.match(sidebar, /setPropEditorState\(\{ mode: 'create' \}\)/);
   assert.match(sidebar, /setPropEditorState\(\{ mode: 'edit', performerId:/);
   assert.match(sidebar, /activeTab === 'props' \? 'prop' : 'performer'/);
@@ -741,41 +748,40 @@ test('3D pointer lifecycle captures accepted drags and commits exact final updat
   assert.match(appSource, /if \(last\.type === 'move-performers'\)[\s\S]{0,260}last\.after/);
 });
 
-test('modeler viewport selects parts by clicking model geometry', async () => {
-  const source = await read('components/model-assets/ModelerWorkspace.tsx');
-
-  assert.match(source, /function findPartIdFromPointerEvent/);
-  assert.match(source, /event\.intersections\.map\(\(intersection\) => intersection\.object\)/);
-  assert.match(source, /useRef\(new THREE\.Raycaster\(\)\)/);
-  assert.match(source, /raycaster\.intersectObject\(model, true\)/);
-  assert.match(source, /canvas\.addEventListener\('pointerdown', handlePointerDown, true\)/);
-  assert.match(source, /canvas\.addEventListener\('pointercancel', finishTransform\)/);
-  assert.match(source, /canvas\.addEventListener\('lostpointercapture', finishTransform\)/);
-  assert.match(source, /transformDraggingRef\.current \|\| event\.button !== 0 \|\| event\.defaultPrevented/);
-  assert.match(source, /onMouseDown=\{\(\) => \{[\s\S]{0,120}transformDraggingRef\.current = true/);
-  assert.match(source, /<OrbitControls makeDefault enabled=\{!isTransforming\}/);
-  assert.match(source, /onPointerDown=\{\(event: ThreeEvent<PointerEvent>\)/);
-  assert.match(source, /onSelect\(partId\)/);
-  assert.match(source, /onPointerMissed=\{\(\) => setSelectedId\(null\)\}/);
+test('modeler picks on pointer release and never picks through control or camera drags', async () => {
+  const preview = await read('components/model-assets/ModelPreview.tsx');
+  assert.match(preview, /canvas\.addEventListener\('pointerdown', down, true\)/);
+  assert.match(preview, /window\.addEventListener\('pointerup', up, true\)/);
+  assert.match(preview, /start\?\.id !== event\.pointerId \|\| dragging\.current/);
+  assert.match(preview, /start\.moved \|\| event\.button !== 0/);
+  assert.match(preview, /raycaster\.intersectObject\(model, true\)/);
+  assert.match(preview, /canvas\.addEventListener\('pointercancel', cancel\)/);
+  assert.match(preview, /canvas\.addEventListener\('lostpointercapture', cancel\)/);
+  assert.match(preview, /window\.addEventListener\('blur', blur\)/);
+  assert.match(preview, /enabled=\{!isTransforming\}/);
+  assert.match(preview, /onMouseUp=\{finishTransform\}/);
+  assert.doesNotMatch(preview, /onPointerDown=|onPointerMissed=/);
 });
 
-test('modeler shortcuts switch transform tools without stealing text input', async () => {
-  const [source, toolbarSource] = await Promise.all([
-    read('components/model-assets/ModelerWorkspace.tsx'),
-    read('components/three/TransformModeToolbar.tsx'),
+test('modeler shortcuts isolate stage history, save, placement and text editing', async () => {
+  const [app, source, toolbar] = await Promise.all([
+    read('App.tsx'), read('components/model-assets/ModelerWorkspace.tsx'), read('components/three/TransformModeToolbar.tsx'),
   ]);
-
-  assert.match(source, /function isEditableKeyboardTarget/);
-  assert.match(source, /window\.addEventListener\('keydown', handleKeyDown\)/);
-  assert.match(source, /event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey \|\| event\.shiftKey \|\| event\.repeat \|\| isEditableKeyboardTarget\(event\.target\)/);
+  assert.match(app, /stageShortcutsEnabled = !modelerState && !assetLibraryOpen/);
+  assert.equal(app.match(/if \(!stageShortcutsEnabled\) return;/g)?.length, 3);
+  assert.match(app, /if \(event.key === 'Escape'\) cancelModelPlacement\(\)/);
+  assert.match(app, /shortcutsEnabled=\{stageShortcutsEnabled\}/);
+  assert.match(source, /event\.isComposing/);
+  assert.match(source, /if \(blocked \|\| isEditableKeyboardTarget\(event.target\)\) return;/);
+  assert.match(source, /command && key === 's'/);
+  assert.match(source, /key === 'z' \|\| key === 'y'/);
   assert.match(source, /key === 'w'[\s\S]{0,90}setMode\('translate'\)/);
   assert.match(source, /key === 'e'[\s\S]{0,90}setMode\('rotate'\)/);
   assert.match(source, /key === 'r'[\s\S]{0,90}setMode\('scale'\)/);
-  assert.match(source, /key === 's'[\s\S]{0,90}setSnap\(\(value\) => !value\)/);
+  assert.match(source, /key === 's'[\s\S]{0,90}setSnap/);
   assert.match(source, /<TransformModeToolbar/);
-  assert.match(source, /左键选择 · 拖动彩色控制轴 · 右键旋转视角 · 滚轮缩放视图/);
-  assert.match(toolbarSource, /<kbd/);
-  assert.match(toolbarSource, /吸附.*快捷键 S/);
+  assert.match(toolbar, /<kbd/);
+  assert.match(toolbar, /吸附.*快捷键 S/);
 });
 
 test('model asset dialogs escape the sidebar stacking context', async () => {

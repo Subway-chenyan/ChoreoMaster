@@ -151,8 +151,60 @@ export function interpolateRotationShortest(
   return startRotation + shortestDelta * progress;
 }
 
+export interface DirectRotationEdit {
+  fromFrameId: string;
+  toFrameId: string;
+  performerId: string;
+  createdTransition: boolean;
+  createdMotion: boolean;
+}
+
+// 只有本次编辑明确要求长弧时才改变入场转场，旧项目和已配置的朝向保持原样。
+export function planDirectRotation(
+  frames: Frame[], transitions: TransitionSegment[], frameId: string,
+  performer: Performer, before: number, after: number,
+): DirectRotationEdit | undefined {
+  const sorted = getSortedFrames(frames);
+  const previous = sorted[sorted.findIndex(frame => frame.id === frameId) - 1];
+  if (!previous?.positions[performer.id]) return;
+  const start = previous.rotations?.[performer.id] ?? performer.rotation ?? 0;
+  if (Math.abs(after - start) <= 180) return;
+  // 微调旧项目的跨零角度（例如 350° → 351°）沿用最短路径，整圈不能被折回零。
+  if (Math.abs(after - start) < 360 && Math.abs(before - start) > 180 && Math.abs(after - before) <= 180) return;
+  const segment = findTransitionSegment(transitions, previous.id, frameId);
+  const motion = segment?.objectMotions[performer.id];
+  if (motion?.rotationMode || motion?.startRotation !== undefined || motion?.endRotation !== undefined) return;
+  return {
+    fromFrameId: previous.id, toFrameId: frameId, performerId: performer.id,
+    createdTransition: !segment, createdMotion: !motion,
+  };
+}
+
+// 撤销时只撤回本次新增的旋转设置，不替换后来编辑的曲线路径、时长或其他对象。
+export function applyDirectRotation(
+  transitions: TransitionSegment[], edit: DirectRotationEdit, undo = false,
+): TransitionSegment[] {
+  const { fromFrameId, toFrameId, performerId } = edit;
+  const segment = findTransitionSegment(transitions, fromFrameId, toFrameId);
+  const objectMotions = { ...segment?.objectMotions };
+  const motion = { ...objectMotions[performerId] };
+  if (undo) {
+    if (!segment || motion.rotationMode !== 'direct') return transitions;
+    delete motion.rotationMode;
+    if (edit.createdMotion && !Object.keys(motion).length) delete objectMotions[performerId];
+    else objectMotions[performerId] = motion;
+    if (edit.createdTransition && !Object.keys(objectMotions).length && segment.duration === undefined) {
+      return transitions.filter(item => item !== segment);
+    }
+  } else {
+    if (motion.rotationMode) return transitions;
+    objectMotions[performerId] = { ...motion, rotationMode: 'direct' };
+  }
+  if (segment) return transitions.map(item => item === segment ? { ...item, objectMotions } : item);
+  return [...transitions, { id: createTransitionId(fromFrameId, toFrameId), fromFrameId, toFrameId, objectMotions }];
+}
+
 function getObjectRotationAtTime(
-  performer: Performer,
   motion: ObjectMotion | undefined,
   progress: number,
   frameStartRotation: number,
@@ -166,6 +218,8 @@ function getObjectRotationAtTime(
   if (motion.rotationMode === 'fixed') {
     return startRotation;
   }
+
+  if (motion.rotationMode === 'direct') return lerp(startRotation, endRotation, progress);
 
   if (motion.rotationMode === 'lerp') {
     return interpolateRotationShortest(startRotation, endRotation, progress);
@@ -310,7 +364,6 @@ export function evaluateSceneStateAtTime(
       positions[performer.id] = interpolatePosition(start, end, motion, progress);
       const fallbackRotation = performer.rotation ?? 0;
       rotations[performer.id] = getObjectRotationAtTime(
-        performer,
         motion,
         progress,
         previousFrame.rotations?.[performer.id] ?? fallbackRotation,

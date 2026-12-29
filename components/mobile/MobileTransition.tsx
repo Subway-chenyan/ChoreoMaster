@@ -211,7 +211,8 @@ export function MobileTransition({ doc, from, to, selected, commit }: Props) {
                   >
                     <option value="">跟随队形</option>
                     <option value="fixed">保持朝向</option>
-                    <option value="lerp">逐渐转身</option>
+                    <option value="lerp">最短路径</option>
+                    <option value="direct">按实际角度</option>
                   </select>
                 </label>
                 {motion.rotationMode && (
@@ -223,7 +224,7 @@ export function MobileTransition({ doc, from, to, selected, commit }: Props) {
                         onValueChange={(v) => update({ startRotation: v })}
                       />
                     </label>
-                    {motion.rotationMode === 'lerp' && (
+                    {motion.rotationMode !== 'fixed' && (
                       <label>
                         结束角度 °
                         <MobileNumberInput

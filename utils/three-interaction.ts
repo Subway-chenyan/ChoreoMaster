@@ -38,6 +38,23 @@ export function isMatchingCapturedPointer(
   return capturedPointerId === eventPointerId;
 }
 
+// 指针进入圆心附近时先断开采样，防止穿过圆心造成半圈突跳。
+export function dialPointerDegrees(x: number, y: number): number | null {
+  return x * x + y * y < 12 * 12 ? null : Math.atan2(y, x) * 180 / Math.PI;
+}
+
+export function advanceDialRotation(
+  rotation: number, previous: number | null, current: number | null,
+): number {
+  if (previous === null || current === null) return rotation;
+  const delta = current - previous;
+  return rotation + (delta > 180 ? delta - 360 : delta < -180 ? delta + 360 : delta);
+}
+
+export function snapDialRotation(rotation: number, snap: boolean): number {
+  return snap ? Math.round(rotation / 5) * 5 : Math.round(rotation * 10) / 10;
+}
+
 export function resolveThreeHeightFromPointerDrag(input: {
   startHeight: number;
   startClientY: number;

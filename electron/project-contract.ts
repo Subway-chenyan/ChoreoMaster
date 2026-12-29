@@ -13,7 +13,7 @@ export interface MotionControlPoint {
 }
 
 export type MotionPathType = 'linear' | 'bezier';
-export type RotationMode = 'fixed' | 'lerp';
+export type RotationMode = 'fixed' | 'lerp' | 'direct';
 
 export interface ObjectMotion {
   pathType?: MotionPathType;
@@ -65,7 +65,7 @@ function normalizeObjectMotion(value: unknown): ObjectMotion | null {
       motion.controlPoints = controlPoints;
     }
   }
-  if (value.rotationMode === 'fixed' || value.rotationMode === 'lerp') {
+  if (value.rotationMode === 'fixed' || value.rotationMode === 'lerp' || value.rotationMode === 'direct') {
     motion.rotationMode = value.rotationMode;
   }
   if (typeof value.startRotation === 'number' && Number.isFinite(value.startRotation)) {

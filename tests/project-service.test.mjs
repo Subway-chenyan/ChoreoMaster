@@ -302,14 +302,23 @@ test('persists frame rotations and prop pivot settings', async () => {
       startTime: 0,
       duration: 2000,
       positions: { door: { x: 25, y: 50 } },
-      rotations: { door: 75 },
+      rotations: { door: -630 },
+    }, {
+      id: 'frame-2', name: 'Close', startTime: 4000, duration: 1000,
+      positions: { door: { x: 25, y: 50 } }, rotations: { door: 450 },
+    }];
+    document.transitions = [{
+      id: 'spin', fromFrameId: 'frame-1', toFrameId: 'frame-2',
+      objectMotions: { door: { rotationMode: 'direct' } },
     }];
 
     await saveManagedProject(storagePath, created.id, document);
     const loaded = await loadManagedProject(storagePath, created.id);
 
     assert.equal(loaded.data.performers[0].rotationPivot, 'left');
-    assert.equal(loaded.data.frames[0].rotations.door, 75);
+    assert.equal(loaded.data.frames[0].rotations.door, -630);
+    assert.equal(loaded.data.frames[1].rotations.door, 450);
+    assert.equal(loaded.data.transitions[0].objectMotions.door.rotationMode, 'direct');
   });
 });
 
@@ -524,6 +533,17 @@ test('skips blank initialization snapshots and keeps the first meaningful versio
     const snapshots = await listProjectRecoverySnapshots(storagePath, created.id);
     assert.equal(snapshots.length, 1);
     assert.equal(typeof snapshots[0].createdAt, 'number');
+  });
+});
+
+test('桌面端普通保存不覆盖当前项目名或用户刚修改的名称', async () => {
+  await withTempDir(async (storagePath) => {
+    const created = await createManagedProject(storagePath, '旋转排练');
+    await saveManagedProject(storagePath, created.id, projectDocument(''));
+    assert.equal((await loadManagedProject(storagePath, created.id)).data.name, '旋转排练');
+    await renameManagedProject(storagePath, created.id, '第二场');
+    await saveManagedProject(storagePath, created.id, projectDocument('   '));
+    assert.equal((await listManagedProjects(storagePath))[0].name, '第二场');
   });
 });
 
